@@ -51,14 +51,20 @@ class FileLock:
             return
         if payload.get("token") != self.token:
             return
-        try:
-            self.path.unlink(missing_ok=True)
-        except OSError:
-            # Deleting the lock file is best-effort: a stale lock is reclaimed
-            # by acquire_lock() once it exceeds stale_after_seconds, so an
-            # unlink failure (e.g. a sandboxed/recycle-bin-less environment)
-            # must never turn a successful operation into an error.
-            pass
+        for attempt in range(5):
+            try:
+                self.path.unlink(missing_ok=True)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    return
+                time.sleep(0.02)
+            except OSError:
+                # Deleting the lock file is best-effort: a stale lock is reclaimed
+                # by acquire_lock() once it exceeds stale_after_seconds, so an
+                # unlink failure (e.g. a sandboxed/recycle-bin-less environment)
+                # must never turn a successful operation into an error.
+                return
 
 
 def _repo_path(value: str) -> Path:
@@ -93,12 +99,14 @@ def resolve_scope_context(arguments: dict[str, Any]) -> dict[str, Any]:
         pass
     if arguments.get("ip"):
         context["target_ip"] = str(arguments["ip"])
-    elif not context["target_ip"] and toolchain._RUNTIME_SERVICE is not None:
-        try:
-            target, _ = toolchain._RUNTIME_SERVICE._resolve(context["target"])
-            context["target_ip"], context["target_role"] = target.ip, target.role
-        except (AttributeError, KeyError):
-            pass
+    else:
+        runtime_service = getattr(toolchain, "current_runtime_service_if_any", lambda: toolchain._RUNTIME_SERVICE)()
+        if not context["target_ip"] and runtime_service is not None:
+            try:
+                target, _ = runtime_service._resolve(context["target"])
+                context["target_ip"], context["target_role"] = target.ip, target.role
+            except (AttributeError, KeyError):
+                pass
     if context["target_ip"]:
         try:
             address = ipaddress.ip_address(context["target_ip"])

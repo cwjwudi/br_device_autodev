@@ -9,6 +9,9 @@ description = "B&R Automation Studio development, verification, and runtime PVI 
 requires-python = ">=3.11"
 dependencies = ["mcp>=1.28,<2", "pvipy==1.2.11", "asyncua>=2,<3"]
 
+[project.scripts]
+plc-cli = "br_plc_toolchain.cli:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/br_plc_toolchain"]
 

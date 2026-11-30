@@ -1,46 +1,78 @@
 # B&R PLC 自动开发工具链
 
-版本：**0.15.2a1（预发布基线）**。本项目通过 stdio MCP 提供 Automation Studio 构建、RUC 包检查和下载、ARsim 启动，以及 PVI 反馈验证。构建和下载分别调用 B&R 的 `BR.AS.Build.exe`、`PVITransfer.exe`。
+版本：**0.17.0a1（预发布基线）**。本项目提供 B&R Automation Studio 工程解析、构建与 RUC 打包、ARsim 生命周期与隔离部署、RUC 安全下载、实时 PVI 读写、20 ms / 128 变量异步 Trace、Logger 聚合诊断等能力。构建和下载分别调用 B&R 的 `BR.AS.Build.exe` 与 `PVITransfer.exe`。
 
-本版本仍是开发基线，尚未完成发布验收；使用前请阅读下方的实际安全限制。项目本身不是 Automation Studio 工程，需要另行准备 `.apj` 工程。
+推荐采用 **「薄 CLI（`plc-cli.cmd`）+ 懒启动本地 Daemon + 项目级 Skill」** 按需调用形态：在 Antigravity、Codex、Cursor 中平时 **0 常驻 MCP 工具 Schema 开销**，触发 PLC 任务时按需加载项目级 Skill，首次调用自动拉起本地 `127.0.0.1` Token 鉴权 Daemon 复用 PVI 连接与 Trace/Download 状态；多步闭环编排使用公开 `PviClient` Python SDK；原有 stdio MCP Server 完整保留兼容。
+
+> 本版本仍是开发基线，使用前请阅读下方的安全边界与限制。本仓库本身不是 Automation Studio 工程，需另行准备 `.apj` 业务工程。
 
 ## 环境与安装
 
 - Windows、PowerShell、Python 3.11 或更新版本。
-- 与工程主版本匹配的 Automation Studio 4 或 6，以及对应版本的 PVI、PVITransfer 和 PVI DLL。切换 PVI4 / PVI6 时重启 MCP Server。
-- 运行 MCP Server 需要保留完整仓库，当前 wheel 只包含 `src` 中的 Python 包。
+- 与工程主版本匹配的 Automation Studio 4 或 6，以及对应版本的 PVI、PVITransfer 和 PVI DLL（同一进程不可混用 PVI4 / PVI6，切换时执行 `plc-cli.cmd daemon restart` 或重启 MCP Server）。
+- 运行 CLI / Daemon / MCP Server 需保留完整工具链仓库。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup_venv.ps1
-.\.venv\Scripts\python.exe tools\mcp_server\server.py
+.\plc-cli.cmd --version
 ```
 
-安装脚本在仓库根目录创建或复用 `.venv`，通过阿里云 PyPI 镜像安装 `requirements.txt` 中的项目及其运行依赖。运行依赖以 `pyproject.toml` 为准；依赖声明变更后可重新运行脚本。
+安装脚本会在仓库根目录创建或复用 `.venv` 并安装 `pyproject.toml` 中的依赖（含 `plc-cli` 入口）。`plc-cli.cmd` 优先使用本仓库 `.venv\Scripts\python.exe`，也可通过环境变量 `BR_PLC_PYTHON` 指定解释器。
 
-在支持 stdio 的 MCP 客户端中配置，替换为本机绝对路径（JSON 中的 Windows 反斜杠应写成 `\\`，也可使用 `/`）：
+## 推荐用法一：薄 CLI + 项目级 Skill（下游业务项目一键接入）
 
-```json
-{
-  "mcpServers": {
-    "br-plc-toolchain": {
-      "type": "stdio",
-      "command": "C:/path/to/br_device_autodev/.venv/Scripts/python.exe",
-      "args": ["C:/path/to/br_device_autodev/tools/mcp_server/server.py"],
-      "cwd": "C:/path/to/br_device_autodev"
-    }
-  }
-}
+### 1. 安装 Skill 到下游 PLC 业务项目
+
+在工具链仓库根目录执行以下命令，将 `.agents/skills/br-plc-toolchain/`（含精简 `SKILL.md`、`references/` 按需文档及指向本机工具链的 `scripts/plc-cli.cmd` 包装器）一键安装到目标 PLC 业务项目：
+
+```powershell
+# 默认同步安装到 .agents/skills、.gemini/skills、.codex/skills、.cursor/skills
+.\plc-cli.cmd install-skill --project-dir C:\path\to\p101_inmay_at --force --json
+
+# 或使用 PowerShell 包装脚本（也可通过 --targets / -Targets 指定子集，如 agents cursor）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_skill.ps1 -ProjectDir C:\path\to\p101_inmay_at -Force -Json
 ```
+
+安装完成后，Antigravity、Codex、Cursor 打开下游业务项目即可自动发现 `br-plc-toolchain` Skill，无需再配置全局 MCP Server。若本机工具链仓库路径后续迁移，重新执行 `install-skill --force` 或设置环境变量 `BR_PLC_TOOLCHAIN_ROOT` 即可。
+
+### 2. 懒启动本地 Daemon 与运行模式
+
+- **默认模式（Lazy Local Daemon）**：首次执行 `plc-cli.cmd` 业务命令时自动以分离后台进程拉起本地 Daemon（仅绑定 `127.0.0.1` 随机端口 + 随机 Bearer Token 鉴权，带启动锁防并发重复拉起），按 `(project_root, target)` 隔离并复用 PVI 连接与异步 Trace / Download 状态。
+- **自动回收与热更新**：空闲默认 `900s`（15 分钟，可在 `config/defaults/base.json` 的 `daemon.idle_timeout_seconds` 或环境变量 `BR_PLC_DAEMON_IDLE_SECONDS` 中覆盖）无活跃请求/Trace/下载时自动释放 PVI 并退出；检测到代码或版本变更时自动平滑重启。
+- **Daemon 管理与直跑模式**：
+
+```powershell
+.\plc-cli.cmd daemon status --json
+.\plc-cli.cmd daemon restart --json
+.\plc-cli.cmd daemon stop --json
+
+# 单次只读诊断或 CI 环境可加 --no-daemon 直接在当前进程执行，不拉起后台 Daemon
+.\plc-cli.cmd doctor -p C:\path\to\project -t arsim --no-daemon --json
+```
+
+### 3. 结构化输出与退出码
+
+所有子命令均支持 `--json`（前后置均可）输出严格 JSON，并返回确定性退出码便于 AI Agent 与 CI 判断：
+
+| 退出码 | 含义 | 典型 `error_code` |
+|---:|---|---|
+| `0` | 执行成功 | — |
+| `1` | 一般运行/工具链错误 | `TOOLCHAIN_ERROR`、`INTERNAL_ERROR` |
+| `2` | CLI 用法/参数 Schema/配置错误 | `CLI_USAGE_ERROR`、`CONFIGURATION_ERROR`、`INVALID_TARGET_NAME` |
+| `3` | 安全策略/黑名单/生产目标/缺少 `--execute` 拦截 | `POLICY_DENIED`、`CONFIRMATION_REQUIRED`、`TOOL_DISABLED` |
+| `4` | 资源锁冲突/目标受保护/限流/Trace 冲突 | `LOCK_CONFLICT`、`DOWNLOAD_TARGET_PROTECTED`、`RATE_LIMITED`、`TRACE_ALREADY_RUNNING` |
+| `5` | 超时或 PVI 连接不可用 | `TOOLCHAIN_TIMEOUT`、`PVI_OPERATION_TIMEOUT`、`PVI_CONNECTION_UNAVAILABLE` |
+| `6` | 本地 Daemon 启动或通信异常 | `DAEMON_START_FAILED`、`DAEMON_UNAVAILABLE` |
+
+完整 CLI 子命令清单与参数见 [.agents/skills/br-plc-toolchain/references/cli-commands.md](.agents/skills/br-plc-toolchain/references/cli-commands.md)。
 
 ## 基本配置
 
-使用两级配置：一份本机全局工具链注册表，以及每个 AS 工程的 `br-auto-dev.json`。项目配置定义目标、PVI 写入策略和下载许可。
+CLI、Daemon、`PviClient` SDK 与 MCP Server 共用同一套两级配置：一份本机全局工具链注册表，以及每个 AS 工程的 `br-auto-dev.json`。
 
 ### 1. 本机全局工具链
 
-仓库的 [config/toolchains/toolchains.json](config/toolchains/toolchains.json) 包含 AS4 / AS6 的完整示例。建议将它复制到被 Git 忽略的 `config/local/toolchains.json`，按本机安装修改；该本机文件存在时优先使用。也可通过 MCP 的 `toolchains_path` 指定注册表。
-
-示例结构如下，所有路径必须改为实际存在的安装路径：
+仓库的 [config/toolchains/toolchains.json](config/toolchains/toolchains.json) 包含 AS4 / AS6 的完整示例。建议将其复制到被 Git 忽略的 `config/local/toolchains.json` 并按本机实际安装路径修改（存在时自动优先使用）；也可通过 `--toolchains-path` 临时指定。
 
 ```json
 {
@@ -67,69 +99,76 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_venv.ps1
 }
 ```
 
-### 2. 项目配置
+### 2. 项目配置（`br-auto-dev.json`）
 
-将 [config/examples/br-auto-dev.example.json](config/examples/br-auto-dev.example.json) 复制到工程目录并重命名为 `br-auto-dev.json`。把 `Demo.apj`、`Sim`、`CPU` 换成实际工程、AS config 和 CPU 目录名称；`toolchain` 必须是全局注册表中与工程主版本匹配的 ID。
+推荐使用 CLI 自动发现工程 `.apj`、Physical 配置、`SimulationIPAddress` 与匹配工具链来生成配置：
 
-```json
-{
-  "project_path": "Demo.apj",
-  "config": "Sim",
-  "toolchain": "as6_default",
-  "target": "arsim",
-  "targets": {
-    "arsim": {
-      "ip": "127.0.0.1",
-      "role": "arsim"
-    }
-  },
-  "pvi": {"enabled": true, "write_policy": "whitelist", "write_whitelist": [], "restore_writes": [], "validation_variables": []}
-}
+```powershell
+# 先预览（只读），确认无误后再带 --execute 写入
+.\plc-cli.cmd init -p C:\path\to\as_project --json
+.\plc-cli.cmd init -p C:\path\to\as_project --execute --json
 ```
 
-- MCP 的 `project_path` 可指向含配置的目录或 `.apj`。传 `.apj` 时查找同目录及其上一级；配置里的 `.apj` 必须存在并与传入工程一致。项目配置格式错误时会报错。
-- `project_path`、`arsim_work_dir`、`arsim_loader_exe` 的相对路径以配置文件所在目录为基准。`arsim_work_dir` 缺省为 `.apj` 所在目录的 `Temp/Simulation`；新建实例时工具在其中创建隔离子目录，不覆盖已有文件。
-- ARsim 的 IP 必须是回环地址；AS4 的 `SimulationIPAddress` 必须与目标 IP 一致并在构建前设置。首次安装使用 `plc_provision_arsim`；旧的 `arsim_loader_exe` 仍供 `plc_start_arsim` 启动既有实例。详见 [ARsim 工作流程](docs/arsim-workflow.md)。
-- 实时 PVI：调用 `plc_discover_runtime_target` 时传 `project_path` 与 `target`，服务会读取项目中的 IP、角色和 PVI 策略；随后按目标名读写。项目策略更改后重新发现目标。未传项目配置的物理目标可只读发现，但没有写入白名单。
+或手动复制 `config/examples/` 中对应模板到工程目录并命名为 `br-auto-dev.json`：
 
-### 可复制的配置示例
+- [ARsim 模板](config/examples/br-auto-dev.example.json)：回环地址，PVI 可读写，默认允许下载。
+- [物理测试 PLC 白名单模板](config/examples/br-auto-dev.test-plc-whitelist.example.json)：默认禁止下载，仅允许写入白名单变量。
+- [物理测试 PLC 黑名单模板](config/examples/br-auto-dev.test-plc-blacklist.example.json)：默认禁止下载，拦截黑名单（如 `Safety:*`、`*physicalio*`）变量。
 
-- [ARsim](config/examples/br-auto-dev.example.json)：回环地址，PVI 可读写，默认允许下载。
-- [物理测试 PLC 白名单](config/examples/br-auto-dev.test-plc-whitelist.example.json)：默认禁止下载，只允许写入列出的变量。
-- [物理测试 PLC 黑名单](config/examples/br-auto-dev.test-plc-blacklist.example.json)：默认禁止下载，允许写入未被列出的变量。
+关键规则：
+- `-p/--project` 可指向含 `br-auto-dev.json` 的目录或 `.apj` 文件；相对路径在 CLI 中以当前工作目录解析。
+- `project_path`、`arsim_work_dir`、`arsim_loader_exe` 在配置文件中的相对路径以 `br-auto-dev.json` 所在目录为基准。
+- ARsim IP 必须是回环地址；AS4 的 `SimulationIPAddress` 需与目标 IP 一致并在构建前配置。详见 [ARsim 工作流程](docs/arsim-workflow.md)。
+- [config/defaults/base.json](config/defaults/base.json) 保存下载超时、运行时批读写上限（`128`/`20`）与 Daemon 默认空闲退出时间（`900s`）；[config/mcp/tool_filter.json](config/mcp/tool_filter.json) 定义全局禁用工具列表（CLI 与 MCP 共同遵守）；`var/` 保存运行报告、审计、并发锁、Daemon 状态与 Trace 文件。
 
-复制所选文件到工程目录并命名为 `br-auto-dev.json`，由用户根据实际工程修改 IP、AS config、目标角色和变量名。示例 IP 和变量名仅作格式演示。
+### 3. 给 AI 的配置规则
 
-`config/defaults/base.json` 和 `config/mcp/tool_filter.json` 是程序内部默认值与工具过滤；`config/local/` 是本机覆盖，`var/` 保存运行报告、审计、锁和日志。
+先读取工程的 `br-auto-dev.json` 与全局工具链配置，不要猜测工程路径、AS config、IP、目标角色或变量名。物理 PLC 的白名单、黑名单与下载许可必须由用户手动确认，AI 不得为使操作通过而自行放宽策略。严禁外部 Agent 直接导入或反射 `tools.mcp_server.toolchain` 私有对象，一律通过公开 `plc-cli.cmd` 或 `from br_plc_toolchain import PviClient` 调用。
 
-### 给 AI 的配置规则
+## 标准操作流程（CLI）
 
-先读本 README 和 `config/examples/` 中对应目标的示例，再读取用户工程的 `br-auto-dev.json` 和全局 toolchain 配置。不要猜测工程路径、AS config、IP、目标角色或写入变量。物理 PLC 的白名单、黑名单和下载许可应由用户手动确认并修改；AI 不得为了让操作通过自行放宽配置。默认仅做读取，状态变更前确认用户授权。
+所有状态变更命令必须显式指定 `-t/--target` 并传入 `--execute`，全流程自动经过 Schema 校验、并发锁（`locks.py`）、策略校验与审计日志（`audit.py`）：
 
-## 操作流程
+```powershell
+# 1. 工程拓扑与静态 XML 完整性检查
+.\plc-cli.cmd inspect -p <project_dir> --json
 
-以下是 MCP 工具调用顺序，具体参数以客户端展示的工具 schema 为准。状态变更工具须显式指定 `target`，并按要求传 `execute=true`；配置中的目标不会代替这一显式选择。
+# 2. 环境与依赖校验
+.\plc-cli.cmd validate -p <project_dir> -t arsim --json
+.\plc-cli.cmd doctor -p <project_dir> -t arsim --json
 
-1. 调用 `plc_doctor`、`plc_validate_environment`，传入项目路径，确认 AS major、工具路径、实际 config 和目标。
-2. 调用 `plc_build_project` 并设置 `build_ruc_package=true`。
-3. 调用 `plc_check_arsim_occupancy`，首次部署用 `plc_provision_arsim(target="arsim", execute=true)` 离线安装并启动独立仿真；已有实例更新则检查归属后使用下载安全检查和 `plc_download_ruc`。
-4. 先调用 `plc_discover_runtime_target(project_path=..., target=...)`，再使用 `plc_read_runtime_variable` 读取实际变量。监听成功不等于 RUN 或功能验证通过。
+# 3. 编译并生成 RUC 包
+.\plc-cli.cmd build -p <project_dir> -t arsim --ruc --json
 
-缺少 Library 时按 `plc_find_library_for_symbol` → `plc_plan_project_library` → `plc_add_project_library` 处理，只使用可信的本机 AS 安装库，不自动添加 Safety 库。
+# 4. ARsim 占用检查与全新隔离部署（或已有目标安全检查 + 下载）
+.\plc-cli.cmd arsim occupancy --json
+.\plc-cli.cmd arsim provision -p <project_dir> -t arsim --execute --json
+# 已有实例更新：
+.\plc-cli.cmd download check -p <project_dir> -t arsim --json
+.\plc-cli.cmd download run -p <project_dir> -t arsim --request-id dl-01 --execute --json
+
+# 5. 在线验证、批量读写、异步高频 Trace 与 Logger 诊断
+.\plc-cli.cmd runtime discover -p <project_dir> -t arsim --json
+.\plc-cli.cmd runtime read-batch -p <project_dir> -t arsim Main:eState gAlive --json
+.\plc-cli.cmd runtime write -p <project_dir> -t arsim --name Main:bStart --value true --execute --json
+.\plc-cli.cmd trace start -p <project_dir> -t arsim Main:eState gAlive --duration 15 --interval-ms 20 --json
+.\plc-cli.cmd trace stop --trace-id <trace_id> --json
+.\plc-cli.cmd logger read -p <project_dir> -t arsim --mode aggregate --min-severity warning --json
+```
+
+缺少 Library 时按 `lib find` → `lib plan` → `lib add --execute` 事务式处理（自动回滚失败构建，拒绝 Safety 库）。
 
 ## 安全边界与当前实现限制
 
-- 生产角色的自动下载与 PVI 写入被拒绝。下载和写入必须显式传 `execute=true`；ARsim 包和物理 PLC 包不能跨目标类型下载。用户仍须确认目标、包和操作授权。
-- ARsim 默认 PVI 可读写、允许构建和下载；物理目标默认 PVI 可读、写入白名单为空、允许构建但禁止下载。`write_policy` 设为 `whitelist` 时只允许 `write_whitelist` 中的变量；设为 `blacklist` 时允许未命中 `write_blacklist` 的变量，支持 `*` 通配符。**黑名单为空会允许所有可写变量**；禁止自动修改 Safety 工程、任务和安全 I/O。
-- OPC UA 读取仅允许 ARsim 和专用测试 PLC，节点必须列在 `opcua.validation_node_ids` 中，且不能匹配 Safety、系统等受限名称。旧配置中的 `access_policy` 已移除：项目配置若保留该项会报错，直接 OPC UA 校验也会拒绝读取。删除前请检查原有自定义角色和名称限制；这些自定义限制和旧的动态读取模式不再支持，节点列表不能替代所有角色限制。变量目录的访问标记仅表示配置中列出的变量，实际 PVI 写入仍由 `write_policy` 和目标角色决定。
-- 物理测试 PLC 如需下载，用户必须手动在目标中设置 `allow_auto_download: true` 并授权本次操作。生产目标仍禁止下载和写入。所有 PVI 写入仍要求 `execute=true` 与 PVI 可写性。
-- **当前下载检查对可信开发目标会把部分 CPU、版本、配置、分区和安装模式不匹配降为告警**；允许下载、有效探针及包与目标类型仍是硬条件。人工必须审查所有告警，不应把 `ok=true` 当作完整兼容性证明。
-- `bypass_download_safety` 和旧参数 `force_arsim_download` 仅限 ARsim；操作规范只允许在用户明确授权后对本机 `role=arsim` 使用强制 ARsim 下载。
-- 构建、工程修改、下载、写入和测试应经 MCP 锁和审计执行。测试变量优先先读再写同值并独立读回；不要为了验证随意改变控制状态。
+- 生产角色（`role="production"`）永久拒绝所有 PVI 写入、RUC 下载与运行时重启（`runtime control`）。状态变更必须显式传 `--target` 与 `--execute`；ARsim 包和物理 PLC 包不能跨目标类型下载。
+- ARsim 默认允许构建/下载与 PVI 读写（配置 `write_policy: "blacklist"` 时同样严格执行黑名单拦截）；物理测试目标默认写入白名单为空且禁止下载。**禁止自动修改或写入 Safety 工程、任务、变量、Safety Logger 与未授权物理 I/O**。
+- 物理测试 PLC 如需下载，用户必须手动在目标配置中设置 `allow_auto_download: true` 并明确授权。下载安全检查对可信开发目标会将部分兼容性差异降为告警，人工须审阅所有告警，不得把 `ok=true` 当作完整兼容性证明。
+- `--bypass-download-safety` 和 `--force-arsim-download` 仅限本机 `role=arsim`，在物理或生产目标上永久禁止。
+- 下载超时或状态不明时，禁止盲目重试：应使用 `plc-cli.cmd download result --request-id <id> --json` 核查进程保护与传输证据。
 
-## 公开 Python PVI SDK
+## 推荐用法二：公开 Python PVI SDK
 
-除 MCP 工具外，`br_plc_toolchain` 包还导出了受相同 `RuntimePolicy` 约束的高层客户端 `PviClient`（以及 `RuntimePviService`、`TraceManager`、`PviTraceError`、`PviSessionManager`、`PviTarget`、`VariableRef`、`parse_variable_ref`），供多步骤闭环控制、高频 20 ms / 128 变量采样及离线分析脚本直接编排，无需引用 `tools.mcp_server.toolchain` 私有对象：
+针对多步骤闭环编排（*写命令 → 条件等待 → 分阶段 20 ms / 128 变量 Trace → 状态机跳变断言*）或 >128 变量分块快照，可直接使用受相同 `RuntimePolicy` 约束的公开 SDK（`from br_plc_toolchain import PviClient`）：
 
 ```python
 from br_plc_toolchain import PviClient
@@ -144,7 +183,24 @@ with PviClient.from_project(r"C:\path\to\project", target="arsim") as plc:
     data = plc.read_trace(trace["trace_id"], max_samples=1000)
 ```
 
-独立 Python 脚本在运行期间维持自己的持久 PVI 连接并在退出 `with` 上下文时自动关闭，不与 MCP Server 共享进程内句柄。
+独立 Python 脚本在 `with` 块内自行维持持久 PVI 连接并在退出时自动释放，不与 CLI Daemon 或 MCP Server 共享进程内句柄。
+
+## 兼容模式：stdio MCP Server
+
+如仍有客户端需要以传统 MCP 协议接入，可在支持 stdio 的 MCP 客户端中手动配置（替换为本机绝对路径；注意该模式会常驻约 17.5k schema tokens，新项目建议优先使用上面的「薄 CLI + 项目级 Skill」）：
+
+```json
+{
+  "mcpServers": {
+    "br-plc-toolchain": {
+      "type": "stdio",
+      "command": "C:/path/to/br_device_autodev/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/br_device_autodev/tools/mcp_server/server.py"],
+      "cwd": "C:/path/to/br_device_autodev"
+    }
+  }
+}
+```
 
 ## MCP 工具
 

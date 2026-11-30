@@ -1,62 +1,53 @@
 ---
 name: br-plc-toolchain
-description: Use the B&R PLC MCP tools and public PviClient Python SDK to build, run, trace, and verify an Automation Studio project on ARsim or an explicitly authorized PLC.
+description: Build, deploy, inspect, trace, and verify B&R Automation Studio PLC projects on ARsim or an explicitly authorized test PLC using the public br-plc-toolchain CLI (plc-cli.cmd) and PviClient Python SDK.
 ---
 
-# B&R PLC development
+# B&R PLC Toolchain (CLI + PviClient Skill)
 
-## 1. Project & Deployment Baseline
+## 1. Entry Points & Lazy Daemon
 
-- When onboarding an unfamiliar project, call `plc_inspect_project(project_path=..., check_integrity=true)` first to inspect AS version, CPU/AR/SimulationIP, safety hardware presence, TaskClass topology, and global declarations without manually reading XML files. After editing `.pkg`, `.prg`, or `Cpu.sw`, re-run `plc_inspect_project(check_integrity=true)` to catch dangling references or malformed XML before building.
-- Read the project `br-auto-dev.json`; do not guess the project, target, toolchain, IP, or test values. If a new project lacks `br-auto-dev.json`, run `plc_init_project_config(project_path=..., execute=false)` to preview discovered `.apj`/Config/toolchain settings and `execute=true` to write it.
-- Use `plc_validate_environment` and `plc_doctor`, then `plc_build_project` with `build_ruc_package=true`.
-- For a fresh ARsim, check `plc_check_arsim_occupancy`, then call `plc_provision_arsim` with the explicit target and `execute=true` (pass `replace_existing=true` only to replace an owned instance of the same project target). Use `plc_manage_arsim` (`list` with `execute=false`; `stop`/`restart`/`clean` with `execute=true`) to inspect, safely stop/restart, and clean up `codex-arsim` instances.
-- AS4 uses the project's `SimulationIPAddress` (default `127.0.0.1`); if it differs from the target, fix the simulation configuration and rebuild before provisioning.
-- An occupied IP is not a reservation and must not be taken over. Inspect ownership; do not stop another project.
-- Provisioning confirms an owned listener, not RUN or application correctness. Use `plc_discover_runtime_target` and `plc_read_runtime_variable` / `plc_read_pvi_batch` or `plc_read_logger(mode="aggregate", min_severity="warning")` to verify feedback and diagnose multi-module errors (Safety logger modules are always blocked).
-- To recover from `SERVICE` mode or reset runtime state on ARsim or an explicitly authorized test PLC, use `plc_control_runtime(target=..., action="warmstart"|"coldstart", execute=true)` (or `plc.restart(mode="warm", execute=True)` in `PviClient`). `production` targets permanently deny runtime control.
-- To update an existing target, use `plc_check_download` and review identity and warnings, then `plc_download_ruc` with explicit authorization and `execute=true`. Never bypass a failed safety check.
-- Bound waits and retries. After a timeout or unknown transfer result, inspect target state and logs before attempting another change.
+- **CLI launcher**:
+  - Inside the toolchain repo: `.\plc-cli.cmd <subcommand> ... --json`
+  - Inside a downstream business project (installed via `install-skill`): `.\.agents\skills\br-plc-toolchain\scripts\plc-cli.cmd <subcommand> ... --json` (or see `references/local-toolchain.md` / `BR_PLC_TOOLCHAIN_ROOT`).
+- Always pass `--json` for structured output and inspect exit codes (`0` OK, `1` runtime/toolchain error, `2` validation/config error, `3` policy/confirmation denied, `4` lock/rate-limit/busy conflict, `5` timeout/PVI unavailable, `6` daemon error).
+- **Lazy Local Daemon**: CLI commands automatically start a local `127.0.0.1` token-authenticated daemon that reuses PVI connections and active Trace/Download state per `(project_root, target)`, auto-exits after 15 minutes idle, and auto-restarts on code updates. Manage with `daemon status | restart | stop`, or pass `--no-daemon` for one-off direct diagnostics / CI.
 
-## 2. Layered Tool & SDK Selection
+## 2. Standard Project & Deployment Workflow
 
-Choose the lightest interface that fits the task:
+1. **Inspect & Configure**:
+   - Inspect topology & static XML/reference integrity first (and after editing `.pkg`/`.prg`/`Cpu.sw`):
+     `plc-cli inspect -p <project_dir> --json`
+   - Read project `br-auto-dev.json` (never guess target/IP/toolchain). If missing, preview then write:
+     `plc-cli init -p <project_dir> --json` -> `plc-cli init -p <project_dir> --execute --json`
+   - Validate environment & local tools:
+     `plc-cli validate -p <project_dir> -t arsim --json` and `plc-cli doctor -p <project_dir> -t arsim --json`
+2. **Build & Package**:
+   - `plc-cli build -p <project_dir> -t arsim --ruc --json`
+3. **ARsim Provisioning or RUC Download**:
+   - Fresh ARsim: check `plc-cli arsim occupancy --json`, then `plc-cli arsim provision -p <project_dir> -t arsim --execute --json` (add `--replace-existing` only to replace an owned instance of the same project target). Use `plc-cli arsim list|stop|restart|clean` for `codex-arsim` lifecycle.
+   - Update existing target: `plc-cli download check -p <project_dir> -t <target> --json` -> review identity/warnings -> `plc-cli download run -p <project_dir> -t <target> --request-id <id> --execute --json` (add `--async` for non-blocking submit, poll via `plc-cli download result --request-id <id> --json`).
+   - AS4 uses `SimulationIPAddress` (default `127.0.0.1`); fix simulation config and rebuild if it differs. Never take over or stop another project's occupied IP.
+4. **Online Verification, Trace & Recovery**:
+   - Confirm RUN and feedback (provisioning only proves a listener): `runtime discover`, `runtime read` / `runtime read-batch`, `logger read --mode aggregate --min-severity warning`.
+   - Recover from `SERVICE` mode on ARsim / authorized test PLC: `plc-cli runtime control -p <project_dir> -t <target> --action warmstart --execute --json`.
 
-1. **Simple single-point query or control**:
-   - Use MCP tools `plc_read_runtime_variable` / `plc_write_runtime_variable` directly (plus `plc_runtime_health` and `plc_get_runtime_variable_info(expand=true)` when checking connection health, data type, writability, or expanding structure/array leaf paths).
-   - For interactive multi-parameter writes (up to 20 variables), prefer MCP `plc_write_pvi_batch` (all-or-nothing preflight + single readback wait) instead of looping `plc_write_runtime_variable`.
-2. **Synchronous multi-object snapshot (up to 128 variables)**:
-   - Call MCP `plc_read_pvi_batch` directly. Do **not** loop `plc_read_runtime_variable` one by one. Use `plc_list_runtime_variables` paging freely (30s cache; pass `refresh=true` only when forcing a fresh scan).
-3. **State-machine stalls & transient timing capture (down to 20 ms, up to 128 variables)**:
-   - Call MCP `plc_start_pvi_trace` (minimum `interval_ms=20`, up to `128` variables) -> trigger state change via write -> monitor with `plc_get_pvi_trace_status` -> finish with `plc_stop_pvi_trace` / `plc_read_pvi_trace`.
-   - For post-mortem analysis of large `var/traces/*.jsonl` files (state transition timelines, dropped-sample intervals, anomaly aggregation), write a read-only Python analysis script against the `trace_file` path.
-4. **Multi-step closed-loop orchestration & automated regression (standalone Python SDK)**:
-   - When a workflow requires *"write command -> condition wait -> staged high-density tracing -> comparison / transition analysis"* across many steps, write an autonomous Python script using the public SDK (`from br_plc_toolchain import PviClient`) executed via `br_device_autodev/.venv/Scripts/python.exe` (with `PYTHONPATH=src` if needed) so one process session reuses a persistent PVI connection.
-   - Minimal standard template:
+## 3. Interface Selection
 
-     ```python
-     from br_plc_toolchain import PviClient
+1. **Interactive single/batch queries, writes, logs, build, deploy**: Use `plc-cli ... --json` (`runtime read`, `runtime read-batch` up to 128 vars, `runtime write`, `runtime write-batch` up to 20 vars, `runtime info --expand`, `runtime vars`).
+2. **Short asynchronous tracing (down to 20 ms, up to 128 vars)**: Use `plc-cli trace start` -> trigger via write -> `trace status` -> `trace stop` / `trace read` (state persists in the local daemon across commands).
+3. **Multi-step closed-loop orchestration & automated regression**: Write a standalone Python script using the public SDK (`from br_plc_toolchain import PviClient`) run with the toolchain `.venv/Scripts/python.exe`.
 
-     with PviClient.from_project(r"C:\path\to\project", target="arsim") as plc:
-         plc.discover()
-         trace = plc.start_trace(["Main:eState", "gAlive"], duration_seconds=10, interval_ms=20)
-         plc.write("Main:bStart", True, execute=True)
-         plc.wait_until("Main:eState", lambda v: v == 3, timeout_s=5.0, interval_s=0.05)
-         summary = plc.stop_trace(trace["trace_id"])
-         data = plc.read_trace(trace["trace_id"], max_samples=1000)
-         print(summary["trace_file"], summary["actual_interval_ms"], summary["dropped_samples"])
-     ```
+## 4. Non-Negotiable Safety & Isolation Rules
 
-   - For >128 variables, use `plc.read_chunked(variables)` or `plc.read_many(variables, chunked=True)`.
-   - For multi-variable writes, use `plc.write_many(writes, execute=True)` so every item passes `RuntimePolicy` and readback verification.
+- **NEVER** import, inspect, or reflect private internals from `tools.mcp_server.toolchain` (such as `TOOLS`, `_RUNTIME_SERVICE`, `_TRACE_MANAGER`). Use only `plc-cli.cmd` (or `python -m br_plc_toolchain`) and `from br_plc_toolchain import PviClient`.
+- **Target & Policy Boundaries**: Strictly obey `br-auto-dev.json` (`role`, `write_policy`, `write_blacklist` / `write_whitelist`) and project `AGENTS.md`. State-changing actions require explicit `--target` and `--execute`. `production` targets permanently deny writes, downloads, and runtime control. Safety objects, Safety logger modules, and unauthorized physical I/O are always blocked.
+- **No Implicit Authorization**: Never infer physical PLC authorization from ARsim permission. Never bypass a failed download safety check. After timeouts or unknown transfer states, inspect target state and `download result` / logs before retrying.
+- Report build, deployment, PVI/runtime, and application verification results separately, including logs and limitations.
 
-## 3. Prohibitions, Process Isolation & Safety Rules
+## 5. On-Demand Reference Docs
 
-- **NEVER** import, inspect, or reflect private objects from `tools.mcp_server.toolchain` (such as `TOOLS`, `_RUNTIME_SERVICE`, or `_TRACE_MANAGER`). Always use `from br_plc_toolchain import PviClient` or MCP tools.
-- **Process isolation**: A standalone Python script creates and owns its own persistent PVI worker and closes it automatically when exiting the `with PviClient...:` block. It does **not** share in-memory handles with the MCP Server process. Prefer MCP tools for short, interactive queries, and reserve standalone `PviClient` scripts for multi-step closed-loop orchestration and automated regression tests.
-- **Safety & authorization**:
-  - Script writes are strictly restricted to local ARsim or explicitly authorized test targets.
-  - Strictly obey `br-auto-dev.json` (`role`, `write_policy`, `write_blacklist` / `write_whitelist`) and project `AGENTS.md` prohibitions against modifying or writing Safety objects or physical I/O.
-  - `production` targets permanently reject writes.
-- Fix reported errors, rebuild, redeploy, and recheck until the user's observable acceptance criteria pass or a concrete blocker remains.
-- Report build, deployment, PVI/runtime, and application results separately, including logs and limitations. Never infer physical PLC authorization from ARsim permission.
+Read only when needed:
+- `references/cli-commands.md` — full CLI subcommand & option reference, write value syntax, exit codes.
+- `references/pvi-sdk-recipes.md` — `PviClient` closed-loop template, chunked reads, JSONL trace analysis.
+- `references/safety-and-policy.md` — `br-auto-dev.json` rules, ARsim occupancy/ownership, download recovery.
