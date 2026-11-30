@@ -42,6 +42,22 @@ _ACTIVE_PROCESSES: dict[str, int] = {}
 _CANCELLED_OPERATIONS: set[str] = set()
 _PROCESS_LOCK = threading.RLock()
 _CURRENT_OPERATION_ID: ContextVar[str | None] = ContextVar("br_plc_operation_id", default=None)
+_SCOPED_RUNTIME: ContextVar[tuple[Any, Any] | None] = ContextVar("br_plc_scoped_runtime", default=None)
+
+
+def set_scoped_runtime(service: Any, trace_manager: Any):
+    return _SCOPED_RUNTIME.set((service, trace_manager))
+
+
+def reset_scoped_runtime(token: object) -> None:
+    _SCOPED_RUNTIME.reset(token)  # type: ignore[arg-type]
+
+
+def current_runtime_service_if_any():
+    scoped = _SCOPED_RUNTIME.get()
+    if scoped is not None:
+        return scoped[0]
+    return _RUNTIME_SERVICE
 
 
 def start_catalog_watcher() -> None:
@@ -58,6 +74,9 @@ def close_catalog_watcher() -> None:
 
 
 def runtime_pvi_service():
+    scoped = _SCOPED_RUNTIME.get()
+    if scoped is not None:
+        return scoped[0]
     global _RUNTIME_SERVICE
     if _RUNTIME_SERVICE is None:
         with _RUNTIME_SERVICE_LOCK:
@@ -82,6 +101,9 @@ def close_runtime_pvi_service() -> None:
 
 
 def pvi_trace_manager():
+    scoped = _SCOPED_RUNTIME.get()
+    if scoped is not None:
+        return scoped[1]
     global _TRACE_MANAGER
     if _TRACE_MANAGER is None:
         service = runtime_pvi_service()
