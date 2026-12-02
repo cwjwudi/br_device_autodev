@@ -93,7 +93,21 @@ def summarize_result(result: dict[str, Any] | None) -> dict[str, Any] | None:
             for item in writes
             if isinstance(item, dict)
         ]
-    for name in ("download_ok", "download_state", "effective_timeout_seconds", "safety_bypassed", "deployment_state", "stage", "error_code"):
+    for name in (
+        "download_ok",
+        "download_state",
+        "effective_timeout_seconds",
+        "safety_bypassed",
+        "deployment_state",
+        "stage",
+        "error_code",
+        "build_command",
+        "parsed_security_risks",
+        "ruc_fallback_used",
+        "cpu_status",
+        "run_state",
+        "auto_warmstarted",
+    ):
         value = data.get(name, result.get(name))
         if value is not None:
             summary[name] = value
@@ -129,6 +143,27 @@ def prune_audit(directory: Path = AUDIT_DIR) -> None:
     for day_dir in directory.iterdir():
         if day_dir.is_dir() and not any(day_dir.iterdir()):
             day_dir.rmdir()
+
+
+def _should_mirror_project_logs(project_path: str | None) -> Path | None:
+    if not project_path:
+        return None
+    candidate = Path(project_path)
+    project_dir = candidate.parent if candidate.suffix.lower() == ".apj" else candidate
+    if not project_dir.is_dir():
+        return None
+    env_flag = os.environ.get("BR_PLC_MIRROR_PROJECT_LOGS", "").strip().lower()
+    if env_flag in {"1", "true", "yes"}:
+        return project_dir
+    cfg_path = project_dir / "br-auto-dev.json"
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+            if isinstance(cfg, dict) and cfg.get("mirror_logs") is True:
+                return project_dir
+        except (OSError, json.JSONDecodeError):
+            pass
+    return None
 
 
 def write_audit_event(
@@ -178,14 +213,178 @@ def write_audit_event(
     access_mode = pvi_access_mode(tool, context["target_role"])
     if access_mode is not None:
         payload["pvi_access_mode"] = access_mode
-    day_dir = directory / now.strftime("%Y-%m-%d")
+    day_str = now.strftime("%Y-%m-%d")
+    day_dir = directory / day_str
     day_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{now.strftime('%H%M%S_%f')}_{tool}_{status}_{payload['event_id'][:8]}.json"
     path = day_dir / filename
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     temporary = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
-    temporary.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    temporary.write_text(serialized, encoding="utf-8")
     temporary.replace(path)
+
+    mirror_root = _should_mirror_project_logs(context.get("project_path"))
+    if mirror_root is not None:
+        try:
+            mirror_dir = mirror_root / ".br-auto-dev" / "logs" / "audit" / day_str
+            mirror_dir.mkdir(parents=True, exist_ok=True)
+            (mirror_dir / filename).write_text(serialized, encoding="utf-8")
+        except OSError:
+            pass
+
     prune_audit(directory)
     return str(path)
+
+
+def find_audit_events(
+    attempt_id: str,
+    *,
+    directory: Path = AUDIT_DIR,
+) -> dict[str, Any]:
+    needle = attempt_id.strip()
+    if not needle:
+        raise ValueError("attempt_id is required.")
+    events: list[dict[str, Any]] = []
+    if directory.exists():
+        files = sorted(
+            (p for p in directory.glob("*/*.json") if p.is_file()),
+            key=lambda item: item.stat().st_mtime,
+            reverse=True,
+        )
+        for path in files:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            op_id = str(data.get("operation_id") or "")
+            ev_id = str(data.get("event_id") or "")
+            if op_id == needle or ev_id == needle or op_id.startswith(needle) or ev_id.startswith(needle):
+                events.append({"path": str(path), "event": data})
+    events.sort(key=lambda item: str(item["event"].get("timestamp") or ""))
+    return {
+        "ok": bool(events),
+        "attempt_id": needle,
+        "count": len(events),
+        "events": events,
+        **({} if events else {"error_code": "AUDIT_NOT_FOUND", "error": f"No audit events found for attempt_id {needle!r}."}),
+    }
+
+
+def list_audit_events(
+    *,
+    limit: int = 20,
+    directory: Path = AUDIT_DIR,
+) -> dict[str, Any]:
+    max_items = max(1, min(int(limit), 200))
+    entries: list[dict[str, Any]] = []
+    if directory.exists():
+        files = sorted(
+            (p for p in directory.glob("*/*.json") if p.is_file()),
+            key=lambda item: item.stat().st_mtime,
+            reverse=True,
+        )
+        for path in files[:max_items]:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            entries.append(
+                {
+                    "path": str(path),
+                    "timestamp": data.get("timestamp"),
+                    "operation_id": data.get("operation_id"),
+                    "event_id": data.get("event_id"),
+                    "tool": data.get("tool"),
+                    "status": data.get("status"),
+                    "target": data.get("target"),
+                    "error": data.get("error"),
+                }
+            )
+    return {
+        "ok": True,
+        "count": len(entries),
+        "directory": str(directory),
+        "events": entries,
+    }
+
+
+def tail_logs(
+    *,
+    kind: str = "all",
+    lines: int = 50,
+    file_name: str | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    max_lines = max(1, min(int(lines), 1000))
+    var_dir = (repo_root / "var").resolve()
+    candidates: list[tuple[str, Path]] = []
+
+    if file_name:
+        raw_path = Path(file_name)
+        target = raw_path.resolve() if raw_path.is_absolute() else (var_dir / raw_path).resolve()
+        try:
+            target.relative_to(var_dir)
+        except ValueError as exc:
+            raise ValueError(f"Log file must stay within {var_dir}: {file_name}") from exc
+        if not target.is_file():
+            return {
+                "ok": False,
+                "error_code": "LOG_NOT_FOUND",
+                "error": f"Log file not found: {target}",
+                "kind": kind,
+                "lines": max_lines,
+                "sources": [],
+            }
+        candidates = [("custom", target)]
+    else:
+        daemon_log = var_dir / "daemon" / "daemon.log"
+        error_log = var_dir / "reports" / "mcp_server_errors.log"
+        build_logs_dir = var_dir / "logs"
+        build_logs = sorted(
+            [p for p in build_logs_dir.glob("build_*.log") if p.is_file()] if build_logs_dir.is_dir() else [],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        legacy_build_logs = sorted(
+            [p for p in var_dir.glob("build_*.log") if p.is_file()] if var_dir.is_dir() else [],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        all_builds = sorted(build_logs + legacy_build_logs, key=lambda p: p.stat().st_mtime, reverse=True)
+
+        if kind in {"all", "daemon"} and daemon_log.is_file():
+            candidates.append(("daemon", daemon_log))
+        if kind in {"all", "error"} and error_log.is_file():
+            candidates.append(("error", error_log))
+        if kind in {"all", "build"} and all_builds:
+            candidates.append(("build", all_builds[0]))
+
+    sources: list[dict[str, Any]] = []
+    for source_kind, path in candidates:
+        try:
+            text_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            sources.append({"kind": source_kind, "path": str(path), "error": str(exc), "lines": []})
+            continue
+        tail = text_lines[-max_lines:]
+        sources.append(
+            {
+                "kind": source_kind,
+                "path": str(path),
+                "total_lines": len(text_lines),
+                "returned_lines": len(tail),
+                "lines": tail,
+            }
+        )
+
+    return {
+        "ok": True,
+        "kind": kind,
+        "lines_requested": max_lines,
+        "count": len(sources),
+        "sources": sources,
+    }

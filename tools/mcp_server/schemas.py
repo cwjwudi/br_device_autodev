@@ -161,12 +161,23 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "plc_provision_arsim",
-        "description": "Install the project's ARsim RUC into a new isolated working directory and start it on the configured free loopback IP. Optionally replaces an owned instance of the same project target when replace_existing=true.",
+        "description": "Install the project's ARsim RUC into a new isolated working directory and start it on the configured free loopback IP. Optionally replaces an owned instance of the same project target when replace_existing=true, and can verify or ensure RUN mode.",
         "inputSchema": build_schema(
             {
                 "replace_existing": {
                     "type": "boolean",
                     "description": "If true with execute=true, safely stop an existing registered ARsim instance owned by the same project and target on that IP before provisioning. Never stops external or other-project instances.",
+                    "default": False,
+                },
+                "readiness": {
+                    "type": "string",
+                    "enum": ["listening", "runtime", "run"],
+                    "description": "Readiness level required before returning. Defaults to listening; 'run' ensures the ARsim CPU reaches RUN mode (auto-warmstarting if in SERV).",
+                    "default": "listening",
+                },
+                "ensure_run": {
+                    "type": "boolean",
+                    "description": "If true, automatically warmstart the ARsim instance once if it boots in SERV/SERVICE mode and wait until RUN.",
                     "default": False,
                 },
             },
@@ -387,7 +398,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "plc_start_arsim",
-        "description": "Start or reuse an existing ARsim simulation instance. readiness=application requires configured PLC status, bAlive, interface-version, and stage-marker checks.",
+        "description": "Start or reuse an existing ARsim simulation instance. readiness=run ensures CPU RUN mode (auto-warmstarting from SERV if needed); readiness=application requires configured PLC status, bAlive, interface-version, and stage-marker checks.",
         "inputSchema": build_schema(
             {
                 "start_wait_seconds": {
@@ -398,9 +409,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "readiness": {
                     "type": "string",
-                    "enum": ["process", "runtime", "application"],
+                    "enum": ["process", "runtime", "run", "application"],
                     "description": "Readiness level required before returning. Defaults to process.",
                     "default": "process",
+                },
+                "ensure_run": {
+                    "type": "boolean",
+                    "description": "If true, automatically warmstart the ARsim instance once if it is in SERV/SERVICE mode and wait until RUN.",
+                    "default": False,
                 },
             },
             require_execute=True,

@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import secrets
+import signal
 import sys
 import threading
 import time
@@ -478,6 +479,18 @@ def main(argv: list[str] | None = None) -> int:
     state_dir = Path(args.state_dir).resolve() if args.state_dir else default_state_dir()
 
     daemon = LocalDaemonServer(state_dir=state_dir, idle_timeout_seconds=idle_timeout)
+
+    def _handle_signal(_signum: int, _frame: Any) -> None:
+        daemon.request_shutdown()
+
+    for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _handle_signal)
+            except (OSError, ValueError):
+                pass
+
     daemon.serve_forever()
     return 0
 

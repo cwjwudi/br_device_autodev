@@ -513,15 +513,33 @@ def restart_arsim_instance(
 
         terminate_fn = terminate_process_tree
 
-    loader_process = subprocess.Popen(
-        [str(loader), "-s", f"-simulationIP={ip}"],
-        cwd=runtime,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    deadline = time.monotonic() + min(max(timeout_seconds, 5), 30)
+    base_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
+    loader_cmd = [str(loader), "-s", f"-simulationIP={ip}"]
+    if breakaway:
+        try:
+            loader_process = subprocess.Popen(
+                loader_cmd,
+                cwd=runtime,
+                creationflags=base_flags | breakaway,
+            )
+        except OSError:
+            loader_process = subprocess.Popen(
+                loader_cmd,
+                cwd=runtime,
+                creationflags=base_flags,
+            )
+    else:
+        loader_process = subprocess.Popen(
+            loader_cmd,
+            cwd=runtime,
+            creationflags=base_flags,
+        )
+    deadline = time.monotonic() + max(int(timeout_seconds), 5)
     while time.monotonic() < deadline:
         addresses = [ip] if ip == "127.0.0.1" else [ip, "127.0.0.1"]
-        sample = occupancy({"addresses": addresses, "timeout_seconds": min(timeout_seconds, 10)})
+        remaining = max(1, int(deadline - time.monotonic()))
+        sample = occupancy({"addresses": addresses, "timeout_seconds": min(remaining, 10)})
         conflicts = sample["slots"][0]["conflicts"] if sample.get("ok") else []
         owned = [
             item

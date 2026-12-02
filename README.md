@@ -1,6 +1,6 @@
 # B&R PLC 自动开发工具链
 
-版本：**0.17.0a1（预发布基线）**。本项目提供 B&R Automation Studio 工程解析、构建与 RUC 打包、ARsim 生命周期与隔离部署、RUC 安全下载、实时 PVI 读写、20 ms / 128 变量异步 Trace、Logger 聚合诊断等能力。构建和下载分别调用 B&R 的 `BR.AS.Build.exe` 与 `PVITransfer.exe`。
+版本：**0.17.0a2（预发布基线）**。本项目提供 B&R Automation Studio 工程解析、构建与 RUC 打包、ARsim 生命周期与隔离部署、RUC 安全下载、实时 PVI 读写、20 ms / 128 变量异步 Trace、Logger 聚合诊断等能力。构建和下载分别调用 B&R 的 `BR.AS.Build.exe` 与 `PVITransfer.exe`。
 
 推荐采用 **「薄 CLI（`plc-cli.cmd`）+ 懒启动本地 Daemon + 项目级 Skill」** 按需调用形态：在 Antigravity、Codex、Cursor 中平时 **0 常驻 MCP 工具 Schema 开销**，触发 PLC 任务时按需加载项目级 Skill，首次调用自动拉起本地 `127.0.0.1` Token 鉴权 Daemon 复用 PVI 连接与 Trace/Download 状态；多步闭环编排使用公开 `PviClient` Python SDK；原有 stdio MCP Server 完整保留兼容。
 
@@ -207,12 +207,12 @@ with PviClient.from_project(r"C:\path\to\project", target="arsim") as plc:
 <!-- BEGIN GENERATED MCP TOOL CATALOG -->
 当前 MCP 工具清单：
 
-MCP server version: `0.17.0a1`
+MCP server version: `0.17.0a2`
 
 | MCP Tool | Risk | Backend | Confirmation | Description |
 | --- | --- | --- | --- | --- |
 | `plc_check_arsim_occupancy` | `readonly` | `p802 occupancy sampler` | - | Sample local ARsim address conflicts using p802 TCP/UDP occupancy rules; free is not a reservation. |
-| `plc_provision_arsim` | `target_change` | `PVITransfer offline commissioning` | `execute=true` | Install the project's ARsim RUC into a new isolated working directory and start it on the configured free loopback IP. Optionally replaces an owned instance of the same project target when replace_existing=true. |
+| `plc_provision_arsim` | `target_change` | `PVITransfer offline commissioning` | `execute=true` | Install the project's ARsim RUC into a new isolated working directory and start it on the configured free loopback IP. Optionally replaces an owned instance of the same project target when replace_existing=true, and can verify or ensure RUN mode. |
 | `plc_manage_arsim` | `target_change` | `ARsim registry & process manager` | `execute=true` | Manage codex-arsim instances registered in var/arsim/instances.json: list live status (read-only with execute=false), safely stop or restart owned instances with executable-path verification, or clean stopped codex-arsim directories. |
 | `plc_inspect_project` | `readonly` | `project/topology.py` | - | Read-only parser and static integrity checker for an Automation Studio project (.apj, Physical.pkg, Config.pkg, Cpu.pkg, Cpu.sw, Hardware.hw, Logical packages/programs). Reports CPU/AR/SimulationIP, safety hardware presence, TaskClass topology, global declarations, and dangling/malformed XML issues without invoking BR.AS.Build.exe. |
 | `plc_init_project_config` | `project_write` | `project_init.py` | `execute=true` | Auto-discover an Automation Studio .apj, Physical/Physical.pkg configurations, SimulationIPAddress, and matching toolchain to preview (execute=false) or write (execute=true) br-auto-dev.json. |
@@ -224,7 +224,7 @@ MCP server version: `0.17.0a1`
 | `plc_find_library_for_symbol` | `readonly` | `as_library_manager.py find` | - | Find the trusted, locally installed Automation Studio libraries that declare a missing function, function block, type, constant, or C symbol. |
 | `plc_plan_project_library` | `readonly` | `as_library_manager.py plan` | - | Plan adding an installed Automation Studio library and its dependencies without modifying the project. Rejects ambiguous versions, incompatible Technology Packages, and Safety-related libraries. |
 | `plc_add_project_library` | `project_write` | `as_library_manager.py add + Build` | `execute=true` | Transactionally copy a trusted installed Automation Studio library and dependencies into Logical/Libraries, update Package.pkg, and rebuild by default. Requires execute=true and rolls back automatically when the validation build fails. |
-| `plc_start_arsim` | `target_change` | `StartArsim` | `execute=true` | Start or reuse an existing ARsim simulation instance. readiness=application requires configured PLC status, bAlive, interface-version, and stage-marker checks. |
+| `plc_start_arsim` | `target_change` | `StartArsim` | `execute=true` | Start or reuse an existing ARsim simulation instance. readiness=run ensures CPU RUN mode (auto-warmstarting from SERV if needed); readiness=application requires configured PLC status, bAlive, interface-version, and stage-marker checks. |
 | `plc_probe_target` | `local_write` | `Probe` | - | Read-only probe of a configured B&R PLC/ARsim target via PVITransfer. Returns CPU type, AR version, PLC status, and log paths. |
 | `plc_describe_ruc_package` | `readonly` | `DescribePackage` | - | Read the metadata of a RUC package zip file: CPU type, AR version, config version, runtime type, etc. |
 | `plc_check_download` | `local_write` | `CheckDownload` | - | Run the download safety check without downloading. Compares the RUC package metadata with the target probe result. |

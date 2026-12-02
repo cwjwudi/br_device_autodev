@@ -24,12 +24,18 @@ description: Build, deploy, inspect, trace, and verify B&R Automation Studio PLC
      `plc-cli validate -p <project_dir> -t arsim --json` and `plc-cli doctor -p <project_dir> -t arsim --json`
 2. **Build & Package**:
    - `plc-cli build -p <project_dir> -t arsim --ruc --json`
-3. **ARsim Provisioning or RUC Download**:
-   - Fresh ARsim: check `plc-cli arsim occupancy --json`, then `plc-cli arsim provision -p <project_dir> -t arsim --execute --json` (add `--replace-existing` only to replace an owned instance of the same project target). Use `plc-cli arsim list|stop|restart|clean` for `codex-arsim` lifecycle.
+3. **ARsim Provisioning vs Start, or RUC Download**:
+   | Command | When to use | Key flags |
+   |---|---|---|
+   | `arsim provision` | Fresh isolated `codex-arsim` from RUC (clean state, safe `list/stop/restart/clean`) | `--readiness run` (or `--ensure-run`), `--replace-existing`, `--foreground`, `--timeout 180`, `--execute` |
+   | `arsim start` | Reuse/launch project's existing `ar000loader.exe` | `--readiness process\|runtime\|run\|application`, `--ensure-run`, `--foreground`, `--execute` |
+   - Check free slots first: `plc-cli arsim occupancy --json`, then `plc-cli arsim provision -p <project_dir> -t arsim --readiness run --execute --json` (use `--foreground` in job-scoped shells that kill child processes on exit).
    - Update existing target: `plc-cli download check -p <project_dir> -t <target> --json` -> review identity/warnings -> `plc-cli download run -p <project_dir> -t <target> --request-id <id> --execute --json` (add `--async` for non-blocking submit, poll via `plc-cli download result --request-id <id> --json`).
    - AS4 uses `SimulationIPAddress` (default `127.0.0.1`); fix simulation config and rebuild if it differs. Never take over or stop another project's occupied IP.
-4. **Online Verification, Trace & Recovery**:
-   - Confirm RUN and feedback (provisioning only proves a listener): `runtime discover`, `runtime read` / `runtime read-batch`, `logger read --mode aggregate --min-severity warning`.
+4. **Online Verification, Diagnostics & Recovery**:
+   - Variable syntax: global `--name gAlive` (no `--scope` needed) or task `--name Main:eState`.
+   - Batch read/write: `plc-cli runtime read-batch -p <dir> -t arsim Main:eState gAlive --json` and `plc-cli runtime write-batch -p <dir> -t arsim --set Main:bStart=true --execute --json`.
+   - Logs & audit: `logger read --mode aggregate --min-severity warning`, `plc-cli audit show <attempt_id> --json`, `plc-cli logs tail --kind daemon --lines 50 --json`.
    - Recover from `SERVICE` mode on ARsim / authorized test PLC: `plc-cli runtime control -p <project_dir> -t <target> --action warmstart --execute --json`.
 
 ## 3. Interface Selection

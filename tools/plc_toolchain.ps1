@@ -646,6 +646,155 @@ function Invoke-StartArsim {
     Write-ObjectJson $report
 }
 
+function Resolve-As6PcAnyHardwareId {
+    param(
+        [Parameter(Mandatory = $true)][string]$BuildExePath,
+        [string]$AutomationRuntime = "AR000"
+    )
+
+    $defaultId = "1A4000.00"
+    try {
+        $binDir = Split-Path -Parent $BuildExePath
+        $asRoot = Split-Path -Parent $binDir
+        $pcAnyRoot = Join-Path $asRoot "AS\Hardware\Modules\PC_any"
+        if (Test-Path -LiteralPath $pcAnyRoot) {
+            $hwxFiles = @(Get-ChildItem -LiteralPath $pcAnyRoot -Recurse -Filter "PC_any.hwx" -File |
+                Sort-Object FullName -Descending)
+            foreach ($hwx in $hwxFiles) {
+                [xml]$xmlDoc = Get-Content -LiteralPath $hwx.FullName -Raw -Encoding UTF8
+                $nodes = $xmlDoc.SelectNodes("//*[local-name()='Runtime' and @AutomationRuntime='$AutomationRuntime']")
+                foreach ($node in $nodes) {
+                    $hwId = [string]$node.GetAttribute("HardwareID")
+                    if ($hwId -and $hwId.Trim()) {
+                        return $hwId.Trim()
+                    }
+                }
+            }
+        }
+    }
+    catch {
+        # Fall back to the standard AR000 PC_any hardware ID if metadata parsing fails.
+    }
+    return $defaultId
+}
+
+function Invoke-As6RucError511Fallback {
+    param(
+        [Parameter(Mandatory = $true)][string]$BuildExePath,
+        [Parameter(Mandatory = $true)][string]$ProjectFile,
+        [Parameter(Mandatory = $true)][string]$ConfigName
+    )
+
+    $binDir = Split-Path -Parent $BuildExePath
+    $rucExe = Join-Path $binDir "BR.AS.RUCPackageCreator.exe"
+    if (-not (Test-Path -LiteralPath $rucExe)) {
+        return [ordered]@{
+            ok = $false
+            reason = "BR.AS.RUCPackageCreator.exe was not found next to BR.AS.Build.exe: $rucExe"
+        }
+    }
+
+    $projectDir = Split-Path -Parent $ProjectFile
+    $objectsConfigDir = Join-Path $projectDir (Join-Path "Temp\Objects" $ConfigName)
+    if (-not (Test-Path -LiteralPath $objectsConfigDir)) {
+        return [ordered]@{
+            ok = $false
+            reason = "Temp/Objects/$ConfigName directory was not found: $objectsConfigDir"
+        }
+    }
+
+    $buildLogs = @(Get-ChildItem -LiteralPath $objectsConfigDir -Recurse -Filter "Build.log" -File |
+        Sort-Object LastWriteTime -Descending)
+    $rawArgs = $null
+    $sourceBuildLog = $null
+    foreach ($candidateLog in $buildLogs) {
+        $logLines = @(Get-Content -LiteralPath $candidateLog.FullName -ErrorAction SilentlyContinue)
+        $matchedLine = $logLines | Where-Object {
+            $_ -match 'BR\.AS\.RUCPackageCreator\.exe,\s*Error\s*=\s*True\.\s*Call\s*=\s*BR\.AS\.RUCPackageCreator\.exe\s+(.+)$'
+        } | Select-Object -Last 1
+        if ($matchedLine -and $matchedLine -match 'Call\s*=\s*BR\.AS\.RUCPackageCreator\.exe\s+(.+)$') {
+            $rawArgs = $Matches[1].Trim()
+            $sourceBuildLog = $candidateLog.FullName
+            break
+        }
+    }
+
+    if (-not $rawArgs) {
+        return [ordered]@{
+            ok = $false
+            reason = "Could not locate failed BR.AS.RUCPackageCreator.exe invocation in Build.log."
+        }
+    }
+
+    if ($rawArgs -notmatch '(?i)-S\s+"?AR000"?' -or $rawArgs -notmatch '(?i)-RuntimeType\s+"?ARSim"?') {
+        return [ordered]@{
+            ok = $false
+            reason = "Failed RUC invocation is not an AR000/ARSim package; refusing automatic -C fallback."
+            source_build_log = $sourceBuildLog
+        }
+    }
+
+    if ($rawArgs -match '(?<!\S)-C(?!\S)') {
+        return [ordered]@{
+            ok = $false
+            reason = "Failed RUC invocation already contained -C."
+            source_build_log = $sourceBuildLog
+        }
+    }
+
+    $hardwareId = Resolve-As6PcAnyHardwareId -BuildExePath $BuildExePath -AutomationRuntime "AR000"
+    $fallbackArgs = "$rawArgs -C `"$hardwareId`""
+
+    $outputZip = $null
+    if ($rawArgs -match '-o\s+"([^"]+)"') {
+        $outputZip = $Matches[1]
+    }
+    elseif ($rawArgs -match '-o\s+(\S+)') {
+        $outputZip = $Matches[1]
+    }
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $rucExe
+    $psi.Arguments = $fallbackArgs
+    $psi.WorkingDirectory = $projectDir
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    $stdoutText = $stdoutTask.GetAwaiter().GetResult()
+    $stderrText = $stderrTask.GetAwaiter().GetResult()
+    $exitCode = $proc.ExitCode
+    $proc.Dispose()
+
+    $zipValid = $false
+    if ($outputZip -and (Test-Path -LiteralPath $outputZip)) {
+        $zipItem = Get-Item -LiteralPath $outputZip
+        $zipValid = ($zipItem.Length -gt 0)
+    }
+
+    $fallbackOk = ($exitCode -eq 0 -and $zipValid)
+    return [ordered]@{
+        ok = $fallbackOk
+        exit_code = $exitCode
+        hardware_id = $hardwareId
+        ruc_exe = $rucExe
+        arguments = $fallbackArgs
+        command = "`"$rucExe`" $fallbackArgs"
+        output_zip = $outputZip
+        source_build_log = $sourceBuildLog
+        stdout = $stdoutText
+        stderr = $stderrText
+        reason = if ($fallbackOk) { $null } else { "Fallback BR.AS.RUCPackageCreator.exe failed (exit_code=$exitCode, zip_valid=$zipValid)." }
+    }
+}
+
 function Invoke-Build {
     param(
         [switch]$Quiet,
@@ -668,30 +817,96 @@ function Invoke-Build {
     if ($buildRuc) {
         $args += "-buildRUCPackage"
     }
+    $buildCommand = @($buildExe) + $args
 
-    New-Item -ItemType Directory -Path $GeneratedDir -Force | Out-Null
-    $log = Join-Path $GeneratedDir "build_$Config.log"
+    $logsDir = Join-Path $GeneratedDir "logs"
+    New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
+    $projectSlug = ([System.IO.Path]::GetFileNameWithoutExtension($project) -replace '[^A-Za-z0-9_.-]', '_')
+    if (-not $projectSlug) { $projectSlug = "project" }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($project.ToLowerInvariant()))
+    }
+    finally {
+        $sha.Dispose()
+    }
+    $projectHash = ([System.BitConverter]::ToString($hashBytes).Replace("-", "").ToLowerInvariant()).Substring(0, 8)
+    $safeConfig = ($Config -replace '[^A-Za-z0-9_.-]', '_')
+    if (-not $safeConfig) { $safeConfig = "config" }
+    $log = Join-Path $logsDir "build_${projectSlug}_${projectHash}_${safeConfig}_${OperationId}.log"
+
     $output = & $buildExe @args 2>&1
     $exitCode = $LASTEXITCODE
     $lines = Get-OutputLines $output
     $lines | Set-Content -LiteralPath $log -Encoding UTF8
 
-    $summaryLine = $lines | Where-Object { $_ -match "Build:\s+\d+\s+error\(s\),\s+\d+\s+warning\(s\)" } | Select-Object -Last 1
+    $summaryPattern = "Build:\s+(\d+)\s+error\(s\),(?:\s+(\d+)\s+security risk\(s\),)?\s+(\d+)\s+warning\(s\)"
+    $summaryLine = $lines | Where-Object { $_ -match $summaryPattern } | Select-Object -Last 1
     $errors = $null
+    $securityRisks = $null
     $warnings = $null
-    if ($summaryLine -match "Build:\s+(\d+)\s+error\(s\),\s+(\d+)\s+warning\(s\)") {
+    if ($summaryLine -and $summaryLine -match $summaryPattern) {
         $errors = [int]$Matches[1]
-        $warnings = [int]$Matches[2]
+        if ($Matches[2]) {
+            $securityRisks = [int]$Matches[2]
+        }
+        $warnings = [int]$Matches[3]
     }
 
     $ok = ($errors -eq 0)
-    $warningLines = @($lines | Where-Object { $_ -match "\bwarning\b" })
+    $warningLines = @($lines | Where-Object { $_ -match "\bwarning\b" -and $_ -notmatch "Build:\s+\d+\s+error\(s\)" })
     $errorLines = @($lines | Where-Object { $_ -match "\berror\b" -and $_ -notmatch "Build:\s+\d+\s+error\(s\)" })
+    $reportWarnings = @()
+    $rucFallbackUsed = $false
+    $rucFallbackDetails = $null
+
+    $isAs6Ruc511 = (
+        (-not $ok) -and
+        $buildRuc -and
+        ([string]$toolchainConfig.family -eq "AS6") -and
+        ($errors -eq 1) -and
+        (@($errorLines | Where-Object { $_ -match "error 511:Missing command line option '-C'" }).Count -gt 0)
+    )
+    if ($isAs6Ruc511) {
+        $fallback = Invoke-As6RucError511Fallback -BuildExePath $buildExe -ProjectFile $project -ConfigName $Config
+        $rucFallbackDetails = [ordered]@{
+            ok = [bool]$fallback.ok
+            exit_code = $fallback.exit_code
+            hardware_id = $fallback.hardware_id
+            output_zip = $fallback.output_zip
+            source_build_log = $fallback.source_build_log
+            command = $fallback.command
+            reason = $fallback.reason
+        }
+        $fallbackLogLines = @(
+            "",
+            "--- AS6 RUC error 511 fallback ---",
+            "command: $($fallback.command)",
+            "exit_code: $($fallback.exit_code)",
+            "output_zip: $($fallback.output_zip)"
+        )
+        if ($fallback.stdout) { $fallbackLogLines += ($fallback.stdout -split "\r?\n") }
+        if ($fallback.stderr) { $fallbackLogLines += ($fallback.stderr -split "\r?\n") }
+        Add-Content -LiteralPath $log -Value $fallbackLogLines -Encoding UTF8
+
+        if ($fallback.ok) {
+            $ok = $true
+            $errors = 0
+            $errorLines = @()
+            $rucFallbackUsed = $true
+            $reportWarnings += "AS6 PC_any/AR000 RUC packaging failed with error 511 (missing -C); automatically generated RUCPackage.zip via BR.AS.RUCPackageCreator.exe with -C $($fallback.hardware_id)."
+        }
+        elseif ($fallback.reason) {
+            $reportWarnings += "AS6 RUC error 511 fallback attempted but failed: $($fallback.reason)"
+        }
+    }
+
     $report = [ordered]@{
         command = "Build"
         ok = $ok
         process_exit_code = $exitCode
         parsed_errors = $errors
+        parsed_security_risks = $securityRisks
         parsed_warnings = $warnings
         summary = $summaryLine
         project = $project
@@ -700,12 +915,20 @@ function Invoke-Build {
         toolchain_family = $toolchainConfig.family
         toolchain_version = $toolchainConfig.version
         build_ruc_package = $buildRuc
+        build_command = $buildCommand
+        ruc_fallback_used = $rucFallbackUsed
         log_path = $log
         warning_lines = @($warningLines | Select-Object -First 50)
         error_lines = @($errorLines | Select-Object -First 50)
         warning_lines_truncated = $warningLines.Count -gt 50
         error_lines_truncated = $errorLines.Count -gt 50
         output_tail = Get-OutputTail $lines
+    }
+    if ($reportWarnings.Count -gt 0) {
+        $report["warnings"] = $reportWarnings
+    }
+    if ($null -ne $rucFallbackDetails) {
+        $report["ruc_fallback"] = $rucFallbackDetails
     }
 
     if ($Quiet) {

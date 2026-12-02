@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from br_plc_toolchain import __version__
 from br_plc_toolchain.backends.pvi import parse_variable_ref
+from br_plc_toolchain.config.loader import REPO_ROOT
 from br_plc_toolchain.daemon import DaemonClient, DaemonError, dispatch_tool
+from br_plc_toolchain.daemon.client import _process_alive
+from br_plc_toolchain.daemon.dispatcher import load_mcp_server_modules
 from .exit_codes import (
     EXIT_DAEMON,
     EXIT_ERROR,
@@ -22,9 +28,10 @@ from .skill_installer import install_skill
 
 
 class _CliUsageError(Exception):
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, remediation: list[str] | None = None) -> None:
         super().__init__(message)
         self.message = message
+        self.remediation = list(remediation) if remediation else []
 
 
 class _FriendlyArgumentParser(argparse.ArgumentParser):
@@ -138,18 +145,58 @@ def _apply_variable_ref_args(args: dict[str, Any], ns: argparse.Namespace) -> No
     raw_name = ns.name
     explicit_scope = getattr(ns, "scope", None)
     explicit_task = getattr(ns, "task", None)
-    if explicit_scope is None and explicit_task is None and (":" in raw_name):
-        ref = parse_variable_ref(raw_name)
+
+    if explicit_scope == "global" and explicit_task is not None:
+        raise _CliUsageError(
+            "--task cannot be combined with --scope global.",
+            remediation=[
+                "For a global variable, omit --task (e.g. --name gVar or --scope global --name gVar).",
+                "For a task variable, use --scope task --task <TaskName> --name <VarName> or --name <TaskName>:<VarName>.",
+            ],
+        )
+
+    if explicit_scope is None and explicit_task is None:
+        try:
+            ref = parse_variable_ref(raw_name)
+        except ValueError as exc:
+            raise _CliUsageError(
+                f"Invalid variable specification {raw_name!r}: {exc}",
+                remediation=[
+                    "For global variables: --name gVar (or --scope global --name gVar).",
+                    "For task variables: --name Task:Var (or --scope task --task Task --name Var).",
+                ],
+            ) from exc
         args["scope"] = ref.scope
         args["name"] = ref.name
         if ref.task:
             args["task"] = ref.task
-    else:
-        args["name"] = raw_name
-        if explicit_scope is not None:
-            args["scope"] = explicit_scope
-        if explicit_task is not None:
-            args["task"] = explicit_task
+        return
+
+    if explicit_scope == "task" and explicit_task is None:
+        if ":" in raw_name:
+            try:
+                ref = parse_variable_ref(raw_name)
+            except ValueError as exc:
+                raise _CliUsageError(f"Invalid task variable specification {raw_name!r}: {exc}") from exc
+            args["scope"] = "task"
+            args["task"] = ref.task
+            args["name"] = ref.name
+            return
+        raise _CliUsageError(
+            "Task-scoped variables require --task <TaskName> (or pass --name Task:Var).",
+            remediation=[
+                f"If {raw_name!r} is a global variable: omit --scope or pass --scope global --name {raw_name}",
+                f"If {raw_name!r} is a task variable: pass --name <TaskName>:{raw_name} or --scope task --task <TaskName> --name {raw_name}",
+            ],
+        )
+
+    args["name"] = raw_name
+    if explicit_scope is not None:
+        args["scope"] = explicit_scope
+    elif explicit_task is not None:
+        args["scope"] = "task"
+    if explicit_task is not None:
+        args["task"] = explicit_task
 
 
 def _make_global_parent() -> argparse.ArgumentParser:
@@ -310,6 +357,9 @@ def _build_parser() -> _FriendlyArgumentParser:
 
     p_prov = sub_arsim.add_parser("provision", help="Provision and start an isolated ARsim instance.", parents=[global_parent, common_parent])
     p_prov.add_argument("--replace-existing", action="store_true", default=False, help="Replace an owned instance of the same project target.")
+    p_prov.add_argument("--readiness", choices=["listening", "runtime", "run"], default=None, help="Required readiness level (run ensures CPU RUN mode).")
+    p_prov.add_argument("--ensure-run", dest="ensure_run", action="store_true", default=False, help="Auto-warmstart once if ARsim boots into SERV mode.")
+    p_prov.add_argument("--foreground", "--keepalive", dest="foreground", action="store_true", default=False, help="Keep CLI alive in foreground while ARsim runs (for job-scoped shells) and stop ARsim on SIGINT/SIGTERM.")
     p_prov.add_argument("--execute", action="store_true", default=False, help="Confirm ARsim provisioning.")
     p_prov.set_defaults(handler="tool", tool_name="plc_provision_arsim")
 
@@ -327,7 +377,9 @@ def _build_parser() -> _FriendlyArgumentParser:
 
     p_astart = sub_arsim.add_parser("start", help="Start or reuse an ARsim simulation instance.", parents=[global_parent, common_parent])
     p_astart.add_argument("--start-wait", dest="start_wait_seconds", type=int, default=None, help="Seconds to wait after launching loader.")
-    p_astart.add_argument("--readiness", choices=["process", "runtime", "application"], default=None, help="Required readiness level.")
+    p_astart.add_argument("--readiness", choices=["process", "runtime", "run", "application"], default=None, help="Required readiness level (run ensures CPU RUN mode).")
+    p_astart.add_argument("--ensure-run", dest="ensure_run", action="store_true", default=False, help="Auto-warmstart once if ARsim is in SERV mode.")
+    p_astart.add_argument("--foreground", "--keepalive", dest="foreground", action="store_true", default=False, help="Keep CLI alive in foreground while ARsim runs (for job-scoped shells) and stop ARsim on SIGINT/SIGTERM.")
     p_astart.add_argument("--execute", action="store_true", default=False, help="Confirm starting ARsim.")
     p_astart.set_defaults(handler="tool", tool_name="plc_start_arsim")
 
@@ -506,6 +558,26 @@ def _build_parser() -> _FriendlyArgumentParser:
     p_rep_show.add_argument("--path", dest="report_path", required=True, help="Report filename or path.")
     p_rep_show.set_defaults(handler="tool", tool_name="plc_read_report_summary")
 
+    # --- audit & logs ---
+    p_audit = sub.add_parser("audit", help="Inspect toolchain audit events by attempt_id.", parents=[global_parent])
+    sub_audit = p_audit.add_subparsers(dest="audit_action", required=True)
+    p_audit_show = sub_audit.add_parser("show", help="Show audit events matching an attempt_id or event_id.", parents=[global_parent])
+    p_audit_show.add_argument("attempt_id", nargs="?", default=None, help="Attempt/operation ID (or prefix) to look up.")
+    p_audit_show.add_argument("--attempt-id", dest="attempt_id_flag", default=None, help="Attempt/operation ID (flag form).")
+    p_audit_show.set_defaults(handler="audit_show")
+
+    p_audit_list = sub_audit.add_parser("list", help="List recent audit events.", parents=[global_parent])
+    p_audit_list.add_argument("--limit", type=int, default=20, help="Maximum number of recent audit events (default: 20).")
+    p_audit_list.set_defaults(handler="audit_list")
+
+    p_logs = sub.add_parser("logs", help="Inspect toolchain daemon, error, and build logs.", parents=[global_parent])
+    sub_logs = p_logs.add_subparsers(dest="logs_action", required=True)
+    p_logs_tail = sub_logs.add_parser("tail", help="Tail recent lines from daemon, error, or build logs.", parents=[global_parent])
+    p_logs_tail.add_argument("--kind", choices=["all", "daemon", "error", "build"], default="all", help="Log category to tail (default: all).")
+    p_logs_tail.add_argument("--lines", type=int, default=50, help="Number of trailing lines to return (default: 50).")
+    p_logs_tail.add_argument("--file", dest="log_file", default=None, help="Optional specific log file path under var/.")
+    p_logs_tail.set_defaults(handler="logs_tail")
+
     # --- generic guarded call ---
     p_call = sub.add_parser("call", help="Invoke an enabled tool by name with JSON arguments (full guardrails enforced).", parents=[global_parent])
     p_call.add_argument("tool_name", help="Enabled tool name (e.g. plc_doctor).")
@@ -631,6 +703,10 @@ def _build_tool_arguments(tool_name: str, ns: argparse.Namespace) -> dict[str, A
         args["execute"] = bool(ns.execute)
         if ns.replace_existing:
             args["replace_existing"] = True
+        if getattr(ns, "readiness", None) is not None:
+            args["readiness"] = ns.readiness
+        if getattr(ns, "ensure_run", False):
+            args["ensure_run"] = True
     elif tool_name == "plc_manage_arsim":
         args["action"] = ns.manage_action
         args["execute"] = False if ns.manage_action == "list" else bool(getattr(ns, "execute", False))
@@ -644,6 +720,8 @@ def _build_tool_arguments(tool_name: str, ns: argparse.Namespace) -> dict[str, A
             args["start_wait_seconds"] = ns.start_wait_seconds
         if ns.readiness is not None:
             args["readiness"] = ns.readiness
+        if getattr(ns, "ensure_run", False):
+            args["ensure_run"] = True
     elif tool_name == "plc_check_download":
         if ns.package_path is not None:
             args["package_path"] = _resolve_cwd_path(ns.package_path)
@@ -772,6 +850,34 @@ def run_cli(argv: list[str] | None = None) -> tuple[int, dict[str, Any], bool]:
             payload["exit_code"] = code
             return code, payload, json_output
 
+        if handler in {"audit_show", "audit_list", "logs_tail"}:
+            load_mcp_server_modules()
+            import audit as mcp_audit  # type: ignore[import-not-found]
+
+            if handler == "audit_show":
+                attempt_id = ns.attempt_id or ns.attempt_id_flag
+                if not attempt_id:
+                    raise _CliUsageError(
+                        "audit show requires an attempt_id.",
+                        remediation=["Example: plc-cli audit show <attempt_id> --json"],
+                    )
+                payload = mcp_audit.find_audit_events(attempt_id)
+                payload.setdefault("command", "audit show")
+            elif handler == "audit_list":
+                payload = mcp_audit.list_audit_events(limit=int(ns.limit or 20))
+                payload.setdefault("command", "audit list")
+            else:
+                payload = mcp_audit.tail_logs(
+                    kind=str(ns.kind or "all"),
+                    lines=int(ns.lines or 50),
+                    file_name=ns.log_file,
+                    repo_root=REPO_ROOT,
+                )
+                payload.setdefault("command", "logs tail")
+            code = exit_code_for_payload(payload)
+            payload["exit_code"] = code
+            return code, payload, json_output
+
         if handler == "install_skill":
             payload = install_skill(
                 ns.project_dir,
@@ -826,6 +932,8 @@ def run_cli(argv: list[str] | None = None) -> tuple[int, dict[str, Any], bool]:
         code = exit_code_for_payload(payload)
         payload["exit_code"] = code
         payload.setdefault("execution_mode", mode)
+        if code == EXIT_OK and getattr(ns, "foreground", False) and tool_name in {"plc_start_arsim", "plc_provision_arsim"}:
+            payload["foreground_keepalive"] = True
         return code, payload, json_output
 
     except _CliUsageError as exc:
@@ -836,6 +944,8 @@ def run_cli(argv: list[str] | None = None) -> tuple[int, dict[str, Any], bool]:
             "error": exc.message,
             "exit_code": EXIT_VALIDATION,
         }
+        if exc.remediation:
+            payload["remediation"] = exc.remediation
         return EXIT_VALIDATION, payload, json_output
     except DaemonError as exc:
         payload = {
@@ -866,6 +976,64 @@ def run_cli(argv: list[str] | None = None) -> tuple[int, dict[str, Any], bool]:
         return EXIT_ERROR, payload, json_output
 
 
+def _extract_arsim_pids(payload: dict[str, Any]) -> tuple[list[int], str | None]:
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    pids: list[int] = []
+    for key in ("runtime_pid", "loader_pid", "process_id"):
+        val = payload.get(key)
+        if val is None and isinstance(data, dict):
+            val = data.get(key)
+        if isinstance(val, int) and val > 0 and val not in pids:
+            pids.append(val)
+    run_id = payload.get("run_id")
+    if not run_id and isinstance(data, dict):
+        run_id = data.get("run_id")
+    return pids, (str(run_id) if run_id else None)
+
+
+def _hold_arsim_foreground(payload: dict[str, Any]) -> int:
+    watch_pids, run_id = _extract_arsim_pids(payload)
+    stop_event = threading.Event()
+
+    def _on_signal(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+
+    for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _on_signal)
+            except (OSError, ValueError):
+                pass
+
+    try:
+        while not stop_event.wait(0.5):
+            if watch_pids and not any(_process_alive(pid) for pid in watch_pids):
+                return EXIT_OK
+    except KeyboardInterrupt:
+        stop_event.set()
+
+    if stop_event.is_set():
+        try:
+            _, toolchain, *_ = load_mcp_server_modules()
+            if run_id:
+                import arsim_registry  # type: ignore[import-not-found]
+
+                arsim_registry.stop_arsim_instance(
+                    run_id=run_id,
+                    execute=True,
+                    occupancy=toolchain.plc_check_arsim_occupancy,
+                    timeout_seconds=15,
+                )
+            else:
+                for pid in watch_pids:
+                    if _process_alive(pid):
+                        toolchain.terminate_process_tree(pid)
+        except Exception:
+            pass
+    return EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -878,9 +1046,18 @@ def main(argv: list[str] | None = None) -> int:
     if not payload or (set(payload.keys()) <= {"ok", "exit_code"} and code == EXIT_OK):
         return code
 
+    foreground = bool(payload.get("foreground_keepalive")) and code == EXIT_OK
     if json_output:
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        if foreground:
+            sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        else:
+            sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        sys.stdout.flush()
     else:
         stream = sys.stdout if code == EXIT_OK else sys.stderr
         stream.write(_format_human(payload) + "\n")
+        stream.flush()
+
+    if foreground:
+        return _hold_arsim_foreground(payload)
     return code

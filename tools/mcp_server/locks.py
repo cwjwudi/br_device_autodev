@@ -156,6 +156,38 @@ def lock_path(key: str, directory: Path = LOCK_DIR) -> Path:
     return directory / f"{label}_{digest}.lock.json"
 
 
+def _current_owner_identity() -> int | None:
+    try:
+        from download_job import owner_identity
+
+        return owner_identity()
+    except Exception:
+        return None
+
+
+def _holder_process_dead(holder: dict[str, Any]) -> bool:
+    pid = holder.get("pid")
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        from download_job import owner_alive
+
+        alive = owner_alive(pid, holder.get("owner_identity"))
+        if alive is not None:
+            return not alive
+    except Exception:
+        pass
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return False
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+    return False
+
+
 def acquire_lock(
     key: str,
     *,
@@ -166,17 +198,16 @@ def acquire_lock(
     directory.mkdir(parents=True, exist_ok=True)
     path = lock_path(key, directory)
     token = uuid.uuid4().hex
-    payload = {
+    payload: dict[str, Any] = {
         "key": key,
         "token": token,
         "pid": os.getpid(),
         "created_epoch": time.time(),
         "metadata": metadata or {},
     }
-    if (metadata or {}).get("managed_download"):
-        from download_job import owner_identity
-
-        payload["owner_identity"] = owner_identity()
+    identity = _current_owner_identity()
+    if identity is not None:
+        payload["owner_identity"] = identity
 
     for attempt in range(2):
         try:
@@ -191,14 +222,42 @@ def acquire_lock(
             except FileNotFoundError:
                 continue
             age = time.time() - float(holder.get("created_epoch") or file_time)
-            metadata = holder.get("metadata") or {}
-            if metadata.get("managed_download") is True and metadata.get("operation_id") and isinstance(holder.get("pid"), int):
+            holder_meta = holder.get("metadata") or {}
+            reclaim_reason: str | None = None
+            if holder_meta.get("managed_download") is True and holder_meta.get("operation_id") and isinstance(holder.get("pid"), int):
                 from download_job import owner_alive, remaining_processes
 
-                stale = owner_alive(holder["pid"], holder.get("owner_identity")) is False and remaining_processes(metadata["operation_id"]) == 0
+                stale = owner_alive(holder["pid"], holder.get("owner_identity")) is False and remaining_processes(holder_meta["operation_id"]) == 0
+                if stale:
+                    reclaim_reason = "dead_download_owner"
             else:
-                stale = age > stale_after_seconds
+                if _holder_process_dead(holder):
+                    stale = True
+                    reclaim_reason = "dead_owner_pid"
+                elif age > stale_after_seconds:
+                    stale = True
+                    reclaim_reason = "stale_age"
+                else:
+                    stale = False
             if attempt == 0 and stale:
+                try:
+                    with (directory / "lock_reclaim.log").open("a", encoding="utf-8") as stream:
+                        stream.write(
+                            json.dumps(
+                                {
+                                    "epoch": time.time(),
+                                    "key": key,
+                                    "reason": reclaim_reason,
+                                    "previous_pid": holder.get("pid"),
+                                    "previous_tool": holder_meta.get("tool"),
+                                    "new_pid": os.getpid(),
+                                },
+                                ensure_ascii=False,
+                            )
+                            + "\n"
+                        )
+                except OSError:
+                    pass
                 path.unlink(missing_ok=True)
                 continue
             raise LockConflict(key, path, holder)

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -119,31 +119,67 @@ class DaemonClient:
         *,
         body: dict[str, Any] | None = None,
         timeout: float = 3.0,
+        watch_pid: int | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        url = f"http://{state['host']}:{int(state['port'])}{path}"
+        import select
+
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-        req = urllib.request.Request(
-            url,
-            data=data,
-            method=method,
-            headers={
-                "Authorization": f"Bearer {state['token']}",
-                "Content-Type": "application/json; charset=utf-8",
-            },
+        headers = {
+            "Authorization": f"Bearer {state['token']}",
+            "Content-Type": "application/json; charset=utf-8",
+            "Connection": "close",
+        }
+        connect_timeout = min(float(timeout), 5.0)
+        conn = http.client.HTTPConnection(str(state["host"]), int(state["port"]), timeout=connect_timeout)
+        monitor_pid = (
+            watch_pid
+            if (watch_pid is not None and watch_pid > 0 and watch_pid != os.getpid())
+            else None
         )
+        deadline = time.monotonic() + float(timeout)
+
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8")
-                return int(resp.status), json.loads(raw) if raw else {}
-        except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="replace")
+            conn.request(method, path, body=data, headers=headers)
+            sock = getattr(conn, "sock", None)
+            if sock is not None and monitor_pid is not None:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(f"Daemon HTTP request timed out after {timeout}s.")
+                    ready, _, _ = select.select([sock], [], [], min(0.5, remaining))
+                    if ready:
+                        break
+                    if not _process_alive(monitor_pid):
+                        raise DaemonError(
+                            f"Local daemon process (pid={monitor_pid}) exited unexpectedly while handling {method} {path}.",
+                            error_code="DAEMON_UNAVAILABLE",
+                        )
+            if sock is not None:
+                sock.settimeout(max(1.0, deadline - time.monotonic()))
+            resp = conn.getresponse()
+            status = int(resp.status)
+            raw = resp.read().decode("utf-8", errors="replace")
             try:
                 parsed = json.loads(raw) if raw else {}
-            except json.JSONDecodeError:
-                parsed = {"ok": False, "error": raw or str(exc)}
-            return int(exc.code), parsed
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            except json.JSONDecodeError as exc:
+                if status >= 400:
+                    return status, {"ok": False, "error": raw or f"HTTP {status}"}
+                raise DaemonError(f"Daemon returned invalid JSON: {exc}", error_code="DAEMON_UNAVAILABLE") from exc
+            return status, parsed
+        except DaemonError:
+            raise
+        except (http.client.HTTPException, TimeoutError, OSError) as exc:
+            if monitor_pid is not None and not _process_alive(monitor_pid):
+                raise DaemonError(
+                    f"Local daemon process (pid={monitor_pid}) exited unexpectedly while handling {method} {path}.",
+                    error_code="DAEMON_UNAVAILABLE",
+                ) from exc
             raise DaemonError(f"Daemon HTTP request failed: {exc}", error_code="DAEMON_UNAVAILABLE") from exc
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def _probe(self, state: dict[str, Any], *, timeout: float = 1.5) -> dict[str, Any] | None:
         try:
@@ -258,10 +294,15 @@ class DaemonClient:
                 detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
                 new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
                 no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                kwargs["creationflags"] = detached | new_group | no_window
+                breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+                base_flags = detached | new_group | no_window
+                try:
+                    return subprocess.Popen(cmd, creationflags=base_flags | breakaway, **kwargs)
+                except OSError:
+                    return subprocess.Popen(cmd, creationflags=base_flags, **kwargs)
             else:
                 kwargs["start_new_session"] = True
-            return subprocess.Popen(cmd, **kwargs)
+                return subprocess.Popen(cmd, **kwargs)
         finally:
             log_handle.close()
 
@@ -284,6 +325,14 @@ class DaemonClient:
                     )
                 time.sleep(0.1)
 
+    @staticmethod
+    def _daemon_is_busy(live: dict[str, Any]) -> bool:
+        return (
+            int(live.get("active_requests") or 0) > 0
+            or int(live.get("active_downloads") or 0) > 0
+            or int(live.get("active_traces") or 0) > 0
+        )
+
     def ensure_running(
         self, *, auto_restart_on_code_change: bool = True
     ) -> tuple[dict[str, Any], list[str]]:
@@ -301,9 +350,9 @@ class DaemonClient:
                 )
                 if matches or not auto_restart_on_code_change:
                     return state, warnings
-                if int(live.get("active_downloads") or 0) > 0 or int(live.get("active_traces") or 0) > 0:
+                if self._daemon_is_busy(live):
                     warnings.append(
-                        "Daemon code version changed, but auto-restart was deferred because active downloads or traces are running."
+                        "Daemon code version changed, but auto-restart was deferred because active requests, downloads, or traces are running."
                     )
                     return state, warnings
 
@@ -321,9 +370,9 @@ class DaemonClient:
                         )
                         if matches or not auto_restart_on_code_change:
                             return state, warnings
-                        if int(live.get("active_downloads") or 0) > 0 or int(live.get("active_traces") or 0) > 0:
+                        if self._daemon_is_busy(live):
                             warnings.append(
-                                "Daemon code version changed, but auto-restart was deferred because active downloads or traces are running."
+                                "Daemon code version changed, but auto-restart was deferred because active requests, downloads, or traces are running."
                             )
                             return state, warnings
                         self._stop_instance(state)
@@ -386,6 +435,7 @@ class DaemonClient:
             else:
                 http_timeout = 180.0
 
+        daemon_pid = int(state.get("pid") or 0) or None
         code, payload = self._http_json(
             state,
             "POST",
@@ -396,6 +446,7 @@ class DaemonClient:
                 "async_download": async_download,
             },
             timeout=http_timeout,
+            watch_pid=daemon_pid,
         )
         if code == 401:
             raise DaemonError("Daemon rejected authorization token.", error_code="DAEMON_UNAVAILABLE")

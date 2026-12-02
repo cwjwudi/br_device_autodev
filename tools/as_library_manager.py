@@ -89,8 +89,8 @@ def discover_library_roots(
     if explicit:
         return unique_existing_paths(resolve_path(path, repo_root) for path in explicit)
 
-    if not path_within(targets_file, repo_root):
-        raise LibraryManagerError(f"targets file must stay inside repository root: {targets_file}")
+    if not targets_file.is_file():
+        raise LibraryManagerError(f"targets file was not found: {targets_file}")
 
     config = read_json(targets_file)
     automation_studio = config.get("automation_studio") or {}
@@ -477,12 +477,21 @@ def plan_library_add(
             "requested_library": library_name,
             "errors": [f"automatic addition of Safety-related library {library_name!r} is blocked"],
         }
-    if not path_within(project_path, repo_root):
+    project_path = project_path.resolve()
+    if not project_path.is_file() or project_path.suffix.lower() != ".apj":
         return {
             "command": "PlanLibraryAdd",
             "ok": False,
             "requested_library": library_name,
-            "errors": [f"project must stay inside repository root: {project_path}"],
+            "errors": [f"project path must be an existing .apj file: {project_path}"],
+        }
+    libraries_dir, package_path = project_library_paths(project_path)
+    if not path_within(libraries_dir, project_path.parent) or not path_within(package_path, libraries_dir):
+        return {
+            "command": "PlanLibraryAdd",
+            "ok": False,
+            "requested_library": library_name,
+            "errors": [f"project library paths escaped project directory: {project_path.parent}"],
         }
 
     roots = discover_library_roots(repo_root, targets_file, explicit_roots)
@@ -773,7 +782,9 @@ def add_project_library(
         shutil.copy2(package_path, backup_path)
         for library in additions:
             source = Path(library["source_path"])
-            destination = libraries_dir / str(library["name"])
+            destination = (libraries_dir / str(library["name"])).resolve()
+            if not path_within(destination, libraries_dir) or destination == libraries_dir:
+                raise LibraryManagerError(f"library destination escaped Logical/Libraries: {destination}")
             if destination.exists():
                 raise LibraryManagerError(f"destination already exists: {destination}")
             staged = stage_dir / str(library["name"])
@@ -781,7 +792,7 @@ def add_project_library(
 
         for library in additions:
             staged = stage_dir / str(library["name"])
-            destination = libraries_dir / str(library["name"])
+            destination = (libraries_dir / str(library["name"])).resolve()
             shutil.move(str(staged), str(destination))
             added_dirs.append(destination)
 
@@ -854,14 +865,18 @@ def rollback_transaction(repo_root: Path, transaction_id: str) -> dict[str, Any]
     if manifest.get("rolled_back"):
         return {"command": "RollbackLibraryAdd", "ok": True, "transaction_id": transaction_id, "already_rolled_back": True}
 
+    manifest_project = Path(str(manifest["project_path"])).resolve()
+    expected_libraries_dir = (manifest_project.parent / "Logical" / "Libraries").resolve()
     package_path = Path(str(manifest["package_path"])).resolve()
     backup_path = Path(str(manifest["package_backup"])).resolve()
     added_libraries = manifest.get("added_libraries") or []
     errors: list[str] = []
+    if not path_within(package_path, expected_libraries_dir):
+        errors.append(f"refusing to restore Package.pkg outside project Logical/Libraries: {package_path}")
     for item in added_libraries:
         path = Path(str(item["path"])).resolve()
-        if not path_within(path, repo_root):
-            errors.append(f"refusing to remove path outside repository: {path}")
+        if not path_within(path, expected_libraries_dir) or path == expected_libraries_dir:
+            errors.append(f"refusing to remove path outside project Logical/Libraries: {path}")
         elif path.is_dir() and tree_digest(path) != item.get("digest"):
             errors.append(f"library changed after transaction; refusing automatic rollback: {path}")
     if errors:

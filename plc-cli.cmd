@@ -18,4 +18,5 @@ if defined PYTHONPATH (
 )
 
 "%PY_EXE%" -m br_plc_toolchain %*
-exit /b %ERRORLEVEL%
+set "RC=%ERRORLEVEL%"
+endlocal & exit /b %RC%

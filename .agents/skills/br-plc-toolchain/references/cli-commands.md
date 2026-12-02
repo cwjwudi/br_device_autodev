@@ -15,8 +15,8 @@ Common project flags: `-p/--project <DIR|.apj>`, `-t/--target <NAME>`, `--config
 | `1` | Execution / toolchain / runtime failure | `TOOLCHAIN_ERROR`, `INTERNAL_ERROR` |
 | `2` | CLI usage / schema / config error | `CLI_USAGE_ERROR`, `CONFIGURATION_ERROR`, `INVALID_TARGET_NAME` |
 | `3` | Policy / safety / confirmation denied | `POLICY_DENIED`, `CONFIRMATION_REQUIRED`, `TOOL_DISABLED` |
-| `4` | Lock / target protected / rate limit / busy | `LOCK_CONFLICT`, `DOWNLOAD_TARGET_PROTECTED`, `RATE_LIMITED`, `TRACE_ALREADY_RUNNING` |
-| `5` | Timeout or PVI connection unavailable | `TOOLCHAIN_TIMEOUT`, `PVI_OPERATION_TIMEOUT`, `PVI_CONNECTION_UNAVAILABLE` |
+| `4` | Lock / target protected / rate limit / busy / IP occupied | `LOCK_CONFLICT`, `DOWNLOAD_TARGET_PROTECTED`, `RATE_LIMITED`, `TRACE_ALREADY_RUNNING`, `ARSIM_IP_OCCUPIED` |
+| `5` | Timeout or PVI connection unavailable | `TOOLCHAIN_TIMEOUT`, `PVI_OPERATION_TIMEOUT`, `PVI_CONNECTION_UNAVAILABLE`, `ARSIM_START_TIMEOUT`, `INSTALL_TIMEOUT` |
 | `6` | Local daemon startup or transport error | `DAEMON_START_FAILED`, `DAEMON_UNAVAILABLE` |
 
 ## Daemon & Skill Management
@@ -52,12 +52,12 @@ plc-cli lib add -p <dir> --library AsTCP [--version <ver>] [--no-rebuild] --exec
 
 ```powershell
 plc-cli arsim occupancy [--addresses 127.0.0.1 127.0.0.2] --json
-plc-cli arsim provision -p <dir> -t arsim [--replace-existing] --execute --json
+plc-cli arsim provision -p <dir> -t arsim [--replace-existing] [--readiness listening|runtime|run] [--ensure-run] [--foreground] [--timeout 180] --execute --json
 plc-cli arsim list [-p <dir>] [-t arsim] [--run-id <id>] --json
 plc-cli arsim stop -p <dir> -t arsim [--run-id <id>] --execute --json
 plc-cli arsim restart -p <dir> -t arsim [--run-id <id>] --execute --json
 plc-cli arsim clean [-p <dir>] [--keep-latest 2] --execute --json
-plc-cli arsim start -p <dir> -t arsim [--readiness process|runtime|application] [--start-wait 3] --execute --json
+plc-cli arsim start -p <dir> -t arsim [--readiness process|runtime|run|application] [--ensure-run] [--foreground] [--start-wait 3] --execute --json
 ```
 
 ## Probe & RUC Download
@@ -78,7 +78,7 @@ plc-cli var search -p <dir> [--query State] [--module Main] [--access read|write
 
 ## Online Runtime PVI & Control
 
-Task variables support shorthand `Task:Var` in `--name` (auto-parsed into `scope=task, task=Task, name=Var`), or explicit `--scope global --name gAlive` / `--scope task --task Main --name bStart`.
+Variable shorthand in `--name`: plain names (`--name gAlive`) default to global scope without requiring `--scope global`; colon-separated names (`--name Main:eState`) auto-parse into `scope=task, task=Main, name=eState`. Explicit `--scope global --name gAlive` and `--scope task --task Main --name bStart` also work.
 
 ```powershell
 plc-cli runtime discover -p <dir> -t arsim --json
@@ -87,6 +87,7 @@ plc-cli runtime tasks -p <dir> -t arsim --json
 plc-cli runtime vars -p <dir> -t arsim [--scope task|global] [--task Main] [--pattern "*"] [--refresh] --json
 plc-cli runtime info -p <dir> -t arsim --name Main:stCtrl [--expand] [--max-depth 3] [--max-fields 128] --json
 
+plc-cli runtime read -p <dir> -t arsim --name gAlive --json
 plc-cli runtime read -p <dir> -t arsim --name Main:eState --json
 plc-cli runtime read-batch -p <dir> -t arsim Main:eState Main:bReady gAlive --json
 
@@ -111,7 +112,7 @@ plc-cli trace read --trace-id <trace_id> [--from-ms 0] [--to-ms 5000] [--max-sam
 plc-cli trace stop --trace-id <trace_id> --json
 ```
 
-## Logger & Reports
+## Logger, Reports, Audit & Logs
 
 ```powershell
 plc-cli logger read -p <dir> -t arsim --mode aggregate --min-severity warning [--since-minutes 10] --json
@@ -119,4 +120,8 @@ plc-cli logger read -p <dir> -t arsim --logger-type System --logger-name '$arlog
 
 plc-cli report list [--limit 20] [--kind all|build|verification|io_test] [--status all|passed|failed] --json
 plc-cli report show --path <report_filename> --json
+
+plc-cli audit list [--limit 20] --json
+plc-cli audit show <attempt_id> --json
+plc-cli logs tail [--kind all|daemon|error|build] [--lines 50] [--file <rel_path_under_var>] --json
 ```

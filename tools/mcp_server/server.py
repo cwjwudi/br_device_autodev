@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 import traceback
@@ -128,6 +129,30 @@ def classify_exception(exc: BaseException) -> tuple[str, bool, str, list[str]]:
         return "POLICY_DENIED", False, "policy", ["Review the target role, access policy, execute flag, and active test session."]
     if isinstance(exc, (ValueError, KeyError, FileNotFoundError)):
         return "CONFIGURATION_ERROR", False, "configuration", ["Fix the selected environment, project, config, or target configuration."]
+    if isinstance(exc, subprocess.CalledProcessError):
+        combined = f"{exc.stderr or ''}\n{exc.stdout or ''}\n{message}"
+        if any(
+            token in combined
+            for token in ("Execution_Policies", "UnauthorizedAccess", "PSSecurityException", "running scripts is disabled")
+        ):
+            return (
+                "POWERSHELL_EXECUTION_POLICY_BLOCKED",
+                False,
+                "execution",
+                [
+                    "PowerShell blocked script execution; ensure commands run with '-ExecutionPolicy Bypass' or adjust CurrentUser execution policy.",
+                    "Inspect error details.stderr for the exact PowerShell policy error.",
+                ],
+            )
+        return (
+            "SUBPROCESS_FAILED",
+            False,
+            "execution",
+            [
+                "Inspect details.stderr and details.stdout from the failed subprocess before retrying.",
+                "Use 'plc-cli logs tail --kind error' for the full traceback if needed.",
+            ],
+        )
     if isinstance(exc, TimeoutError):
         return "TOOLCHAIN_TIMEOUT", True, "execution", ["Re-probe the target before retrying a read-only operation."]
     return "INTERNAL_ERROR", False, "handler", ["Inspect the server error log before retrying."]
@@ -424,6 +449,13 @@ def _handle_tools_call(params: dict[str, Any], operation_id: str | None = None) 
     except Exception as exc:
         traceback_path = write_exception_log(operation_id, exc)
         error_code, retryable, stage, remediation = classify_exception(exc)
+        details: dict[str, Any] = {}
+        if isinstance(exc, subprocess.CalledProcessError):
+            details["exit_code"] = exc.returncode
+            if exc.stderr:
+                details["stderr"] = str(exc.stderr)[-2048:]
+            if exc.stdout:
+                details["stdout"] = str(exc.stdout)[-2048:]
         error_payload = {
             "ok": False,
             "tool": name,
@@ -434,7 +466,7 @@ def _handle_tools_call(params: dict[str, Any], operation_id: str | None = None) 
             "attempt_id": operation_id,
             "target": arguments.get("target") or arguments.get("environment"),
             "command": tool_name,
-            "details": {},
+            "details": details,
             "remediation": remediation,
         }
         if traceback_path:
