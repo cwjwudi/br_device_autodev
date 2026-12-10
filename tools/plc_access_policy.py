@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from br_plc_toolchain.policy.runtime import pvi_write_error
+from br_plc_toolchain.policy.runtime import pvi_write_error, resolve_effective_pvi
 from pvi_read import parse_variable_spec
 
 
@@ -65,13 +65,14 @@ def entries_to_map(entries: list[Any]) -> dict[str, dict[str, Any]]:
     return result
 
 
-def pvi_read_map(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    pvi = config.get("pvi") or {}
+def pvi_read_map(config: dict[str, Any], target_name: str | None = None) -> dict[str, dict[str, Any]]:
+    pvi = resolve_effective_pvi(config, target_name=target_name)
     return entries_to_map(list(pvi.get("read_whitelist") or pvi.get("validation_variables") or []))
 
 
-def pvi_write_map(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return entries_to_map(list((config.get("pvi") or {}).get("write_whitelist") or []))
+def pvi_write_map(config: dict[str, Any], target_name: str | None = None) -> dict[str, dict[str, Any]]:
+    pvi = resolve_effective_pvi(config, target_name=target_name)
+    return entries_to_map(list(pvi.get("write_whitelist") or []))
 
 
 def opcua_read_set(config: dict[str, Any]) -> set[str]:
@@ -85,9 +86,10 @@ def validate_pvi_read(
     targets_file: str,
     variables: list[str],
     explicit: bool,
+    target_name: str | None = None,
 ) -> list[str]:
     errors: list[str] = []
-    if (config.get("pvi") or {}).get("enabled") is False:
+    if resolve_effective_pvi(config, target_name=target_name).get("enabled") is False:
         errors.append("PVI is disabled in pvi.enabled.")
     if invalid_arsim_target(target_config):
         errors.append("ARsim target must use a loopback IP.")
@@ -101,16 +103,23 @@ def validate_pvi_write(
     targets_file: str,
     variables: list[str],
     execute: bool,
+    target_name: str | None = None,
 ) -> list[str]:
     errors: list[str] = []
-    if (config.get("pvi") or {}).get("enabled") is False:
+    if resolve_effective_pvi(config, target_name=target_name).get("enabled") is False:
         errors.append("PVI is disabled in pvi.enabled.")
     if invalid_arsim_target(target_config):
         errors.append("ARsim target must use a loopback IP.")
     for variable in variables:
         key = canonical_variable(variable)
-        error = pvi_write_error(config, str(target_config.get("role") or "").lower(), key,
-                                execute=execute, writable=True)
+        error = pvi_write_error(
+            config,
+            str(target_config.get("role") or "").lower(),
+            key,
+            execute=execute,
+            writable=True,
+            target_name=target_name,
+        )
         if error:
             errors.append(f"Variable '{key}': {error}")
     return errors
@@ -162,6 +171,7 @@ def evaluate_access_request(
             targets_file=targets_file,
             variables=requested_items,
             explicit=explicit,
+            target_name=target_name,
         )
     elif operation == "pvi_write":
         normalized_items = [canonical_variable(item) for item in requested_items]
@@ -171,6 +181,7 @@ def evaluate_access_request(
             targets_file=targets_file,
             variables=requested_items,
             execute=execute,
+            target_name=target_name,
         )
     elif operation == "opcua_read":
         if not all(isinstance(item, str) for item in requested_items):

@@ -126,7 +126,7 @@ def test_unknown_target_can_discover_and_read_but_not_write(tmp_path) -> None:
         "value": False,
         "type": "boolean",
     }
-    with pytest.raises(PermissionError, match="whitelist"):
+    with pytest.raises(PermissionError, match="whitelist|does not permit"):
         service.write("unknown", ref, False, execute=True)
 
 
@@ -229,7 +229,7 @@ def test_project_policy_is_applied_to_runtime_writes(tmp_path, monkeypatch) -> N
     runtime, target = toolchain._ensure_runtime_target({"project_path": str(tmp_path), "target": "plc"})
     assert locks.lock_keys_for_tool("plc_write_runtime_variable", {"target": "plc"}) == ["target:192.0.2.1"]
     assert runtime.write(target, VariableRef(name="bEnable", task="Main"), True, execute=True)["ok"]
-    with pytest.raises(PermissionError, match="whitelist"):
+    with pytest.raises(PermissionError, match="whitelist|does not permit"):
         runtime.write(target, VariableRef(name="Other", task="Main"), True, execute=True)
 
 
@@ -265,5 +265,5 @@ def test_arsim_enforces_explicit_project_write_blacklist(tmp_path) -> None:
         VariableRef(name="gIOCtrl.bOut", scope="global"),
         VariableRef(name="bDo1", task="IOModule"),
     ):
-        with pytest.raises(PermissionError, match="blacklist"):
+        with pytest.raises(PermissionError, match="blacklist|guardrail"):
             service.write("arsim", blocked, True, execute=True)

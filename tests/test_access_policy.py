@@ -115,10 +115,15 @@ class AccessPolicyTests(unittest.TestCase):
         self.assertEqual("production", result["target_role"])
 
     def test_trusted_target_can_read_and_write_any_variable_name(self) -> None:
-        for variable in ("Other:NotListed", "Safety:Enable", "sys:value", "Main:physicalIoOut"):
+        self.config["pvi"]["write_policy"] = "allow_all"
+        for variable in ("Other:NotListed", "sys:value"):
             with self.subTest(variable=variable):
                 self.assertTrue(self.evaluate("pvi_read", [variable], explicit=True)["ok"])
                 self.assertTrue(self.evaluate("pvi_write", [variable], execute=True)["ok"])
+        for blocked in ("Safety:Enable", "Main:physicalIoOut"):
+            with self.subTest(variable=blocked):
+                self.assertTrue(self.evaluate("pvi_read", [blocked], explicit=True)["ok"])
+                self.assertFalse(self.evaluate("pvi_write", [blocked], execute=True)["ok"])
 
     def test_trusted_write_still_requires_execute(self) -> None:
         result = self.evaluate("pvi_write", ["Other:NotListed"], execute=False)

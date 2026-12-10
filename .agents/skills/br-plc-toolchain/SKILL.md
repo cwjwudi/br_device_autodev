@@ -42,7 +42,7 @@ description: Build, deploy, inspect, trace, and verify B&R Automation Studio PLC
 
 1. **Interactive single/batch queries, writes, logs, build, deploy**: Use `plc-cli ... --json` (`runtime read`, `runtime read-batch` up to 128 vars, `runtime write`, `runtime write-batch` up to 20 vars, `runtime info --expand`, `runtime vars`).
 2. **Short asynchronous tracing (down to 20 ms, up to 128 vars)**: Use `plc-cli trace start` -> trigger via write -> `trace status` -> `trace stop` / `trace read` (state persists in the local daemon across commands; inspect `estimated_min_interval_ms`—synchronous PVI reads average ~15.5 ms/var on ARsim).
-3. **Multi-step closed-loop orchestration & automated regression**: Write a standalone Python script using the public SDK (`from br_plc_toolchain import PviClient`) run with the toolchain `.venv/Scripts/python.exe`.
+3. **Multi-step closed-loop orchestration & automated regression**: Write a standalone Python script using the public SDK (`from br_plc_toolchain import PviClient, ScenarioRunner`) run with the toolchain `.venv/Scripts/python.exe`. After fixing and verifying a complex state machine, persist the verification as a reusable `ScenarioRunner` script (auto-trace, auto-logger snapshot on failure, `finally` variable restore, JSON + Markdown reports; see `docs/examples/scenario_regression_template.py`).
 
 ## 4. Non-Negotiable Safety & Isolation Rules
 

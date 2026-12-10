@@ -318,6 +318,18 @@ class RuntimePviService:
         session_id: str | None = None,
     ) -> dict[str, Any]:
         target, config = self._resolve(target_name)
+        # Fail fast on static policy (role, immutable Safety guardrail, execute, write_policy)
+        # before issuing any online PVI metadata/read traffic.
+        pre_decision = self.policy.authorize_write(
+            config=config,
+            variable=ref.canonical,
+            current_value=None,
+            requested_value=value,
+            writable=True,
+            execute=execute,
+            session_valid=False,
+        )
+        self.policy.require(pre_decision)
         # Automatic online discovery is authoritative when no source/catalog exists.
         info = self.variable_info(target_name, ref)
         before = (
@@ -368,6 +380,16 @@ class RuntimePviService:
         for index, (ref, value) in enumerate(writes):
             try:
                 ref.validate()
+                pre_decision = self.policy.authorize_write(
+                    config=config,
+                    variable=ref.canonical,
+                    current_value=None,
+                    requested_value=value,
+                    writable=True,
+                    execute=execute,
+                    session_valid=False,
+                )
+                self.policy.require(pre_decision)
                 info = self.variable_info(target_name, ref)
                 data_type = str(info.get("data_type") or "")
                 if info.get("is_structure") is True or isinstance(value, dict):

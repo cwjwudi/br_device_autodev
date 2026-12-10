@@ -166,6 +166,8 @@ def load_project_config(
             raise ValueError(f"allow_auto_download for target {name!r} must be a boolean")
         if "allow_runtime_control" in target and not isinstance(target["allow_runtime_control"], bool):
             raise ValueError(f"allow_runtime_control for target {name!r} must be a boolean")
+        if "strict_download_check" in target and not isinstance(target["strict_download_check"], bool):
+            raise ValueError(f"strict_download_check for target {name!r} must be a boolean")
         try:
             ip = ipaddress.ip_address(target.get("ip", ""))
         except (TypeError, ValueError) as exc:
@@ -175,15 +177,32 @@ def load_project_config(
     if "access_policy" in data:
         raise ValueError(
             f"Project configuration {path} contains removed access_policy; migrate to: "
-            "pvi.write_policy ('whitelist' or 'blacklist') + pvi.write_whitelist / pvi.write_blacklist, "
+            "pvi.write_policy ('whitelist', 'blacklist', or 'allow_all' for arsim) + "
+            "pvi.write_whitelist / pvi.write_blacklist (or per-target targets.<name>.pvi), "
             "and per-target targets.<name>.allow_auto_download (boolean), then remove access_policy."
         )
-    pvi = data.get("pvi", {})
-    if not isinstance(pvi, dict) or pvi.get("write_policy", "whitelist") not in ("whitelist", "blacklist"):
-        raise ValueError(f"Project configuration {path} requires a valid pvi.write_policy")
-    for key in ("write_whitelist", "write_blacklist"):
-        if key in pvi and not isinstance(pvi[key], list):
-            raise ValueError(f"Project configuration {path} requires {key} to be an array")
+
+    def _validate_pvi_block(block: Any, label: str) -> dict[str, Any]:
+        if not isinstance(block, dict):
+            raise ValueError(f"Project configuration {path} requires {label} to be an object")
+        if "enabled" in block and not isinstance(block["enabled"], bool):
+            raise ValueError(f"Project configuration {path} requires {label}.enabled to be a boolean")
+        if "write_policy" in block and block["write_policy"] not in ("whitelist", "blacklist", "allow_all"):
+            raise ValueError(f"Project configuration {path} requires a valid {label}.write_policy")
+        for key in ("write_whitelist", "write_blacklist", "restore_writes"):
+            if key in block and not isinstance(block[key], list):
+                raise ValueError(f"Project configuration {path} requires {label}.{key} to be an array")
+        return block
+
+    top_pvi = _validate_pvi_block(data.get("pvi", {}), "pvi")
+    for name, target in targets.items():
+        target_pvi = _validate_pvi_block(target["pvi"], f"targets.{name}.pvi") if "pvi" in target else {}
+        effective_mode = target_pvi.get("write_policy", top_pvi.get("write_policy"))
+        if effective_mode == "allow_all" and target["role"] != "arsim":
+            raise ValueError(
+                f"Project configuration {path}: write_policy 'allow_all' is only permitted for "
+                f"arsim targets (not target {name!r} with role {target['role']!r})"
+            )
     if "allow_logger" in data and not isinstance(data["allow_logger"], bool):
         raise ValueError(f"Project configuration {path} requires allow_logger to be a boolean")
     if "logger" in data:

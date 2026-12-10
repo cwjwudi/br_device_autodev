@@ -109,8 +109,8 @@ def test_batch_write_preflight_rejects_entire_batch_without_writing_earlier_item
         project_config={"pvi": {"enabled": True, "write_policy": "blacklist", "write_blacklist": ["*Safety*"]}},
     )
 
-    # Item 3 hits blacklist -> items 1 & 2 must NOT be written
-    with pytest.raises(PermissionError, match="blacklist"):
+    # Item 3 hits blacklist / immutable Safety guardrail -> items 1 & 2 must NOT be written
+    with pytest.raises(PermissionError, match="blacklist|guardrail"):
         svc.write_many(
             "sim",
             [

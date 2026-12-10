@@ -189,7 +189,7 @@ def _build_config_payload(
             },
             "pvi": {
                 "enabled": True,
-                "write_policy": "whitelist",
+                "write_policy": "allow_all",
                 "read_whitelist": [],
                 "write_whitelist": [],
                 "restore_writes": [],

@@ -34,7 +34,9 @@ function Invoke-Probe { param([switch]$Quiet) return [pscustomobject]@{ok=$true;
 if ((Get-TargetConfig $script:cfg).allow_auto_download) { throw 'Physical download must default to disabled' }
 if ((Test-DownloadSafety -Quiet).ok) { throw 'Physical download must be blocked by default' }
 $script:cfg.targets.device.allow_auto_download = $true
-if (-not (Test-DownloadSafety -Quiet).ok) { throw 'Explicit physical download permission should be honored' }
+if ((Test-DownloadSafety -Quiet).ok) { throw 'Strict physical download check must block incomplete metadata by default' }
+$script:cfg.targets.device | Add-Member -NotePropertyName strict_download_check -NotePropertyValue $false -Force
+if (-not (Test-DownloadSafety -Quiet).ok) { throw 'Explicit physical download permission with strict_download_check=false should be honored' }
 $ForceArsimDownload = $true
 if ((Test-DownloadSafety -Quiet).ok) { throw 'ARsim force must not apply to physical targets' }
 $ForceArsimDownload = $false

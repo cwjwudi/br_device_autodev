@@ -462,6 +462,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "description": "Explicit ARsim-only bypass; never allowed on physical or production targets.",
                     "default": False,
                 },
+                "strict_download_check": {
+                    "type": "boolean",
+                    "description": "Optional strict metadata verification flag. Defaults to true for dedicated_test_plc (blocking CPU/AR/config/partition mismatches) and false for arsim.",
+                },
             }
         ),
     },
@@ -477,7 +481,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "timeout_seconds": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Optional shared download budget, including safety, transfer, verification and cleanup. Capped by config/defaults/base.json (60s by default) and any lower project download.timeout_seconds. Returns the effective value.",
+                    "description": "Optional shared download budget, including safety, transfer, verification and cleanup. Capped by config/defaults/base.json (60s for ARsim; 180s default / 30-300s configurable for dedicated_test_plc) and project download settings. Returns the effective value.",
                 },
                 "package_path": {
                     "type": "string",
@@ -496,6 +500,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Explicit ARsim-only bypass; never allowed on physical or production targets.",
                     "default": False,
+                },
+                "strict_download_check": {
+                    "type": "boolean",
+                    "description": "Optional strict metadata verification flag. Defaults to true for dedicated_test_plc (blocking CPU/AR/config/partition mismatches) and false for arsim.",
                 },
             },
             require_execute=True,

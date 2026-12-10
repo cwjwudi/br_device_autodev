@@ -97,20 +97,30 @@ def test_trusted_target_still_respects_pvi_writable_attribute() -> None:
     assert not decision.allowed
 
 
-@pytest.mark.parametrize("name", ["Safety:enable", "Main:physicalIoOut", "sys:value"])
-def test_trusted_target_allows_system_and_io_names(name: str) -> None:
+def test_trusted_target_allows_non_safety_and_blocks_immutable_safety() -> None:
     policy = RuntimePolicy()
     config = create_ephemeral_target_config(ip="127.0.0.1")
-    decision = policy.authorize_write(
+    allowed = policy.authorize_write(
         config=config,
-        variable=name,
+        variable="sys:value",
         current_value=False,
         requested_value=True,
         writable=True,
         execute=True,
         session_valid=True,
     )
-    assert decision.allowed
+    assert allowed.allowed
+    for blocked in ("Safety:enable", "Main:physicalIoOut"):
+        decision = policy.authorize_write(
+            config=config,
+            variable=blocked,
+            current_value=False,
+            requested_value=True,
+            writable=True,
+            execute=True,
+            session_valid=True,
+        )
+        assert not decision.allowed
 
 
 def test_production_write_is_always_denied() -> None:
@@ -178,4 +188,3 @@ def test_test_session_is_target_bound_and_expires() -> None:
     clock_value[0] = now + timedelta(minutes=2)
     with pytest.raises(PermissionError, match="expired"):
         manager.require(session.session_id, target_key="plc@1")
-

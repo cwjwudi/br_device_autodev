@@ -1,17 +1,20 @@
-# Phase 4 修改计划：安全策略语义收紧、场景回归脚手架与测试台架 / 真机验收
+# Phase 4 修改计划：安全策略解耦收紧、场景回归脚手架与测试台架 / 真机验收
 
-状态：待实施。本文档仅描述拟议修改与验收标准，不代表相关能力已上线。  
+状态：第一段（代码改造 + 单元测试 + 本机 ARsim 端到端实测）已验收交付 `0.19.0a1`（见 [phase4-verification-20261210.md](../verification/phase4-verification-20261210.md)）；第二段物理测试 PLC 验收状态：`PENDING_HARDWARE`。  
 前置依赖：完成 [Phase 1](phase1-runtime-lifecycle-and-diagnostics-plan.md)、[Phase 2](phase2-project-topology-and-variable-dx-plan.md) 与 [Phase 3](phase3-architecture-multiprocess-and-python-migration-plan.md)。  
-预计交付版本：`0.19.0a1`（向 `1.0.0` 工程级发布基线收口）
+目标交付版本：`0.19.0a1`（向 `1.0.0` 工程级发布基线收口）
 
 ---
 
 ## 1. 背景与改造目标
 
 在前三阶段补齐工具能力与底层架构后，工具链从“本机 ARsim 辅助开发”迈向“可长期沉淀回归用例、可受控用于专用测试台架 / 物理测试 PLC”仍存在 3 项关键短板：
-1. **ARsim 写策略语义与配置不一致**：当前 `src/br_plc_toolchain/policy/runtime.py` 中 `role == "arsim" and mode != "blacklist"` 直接放行，导致在 ARsim 上显式配置 `write_policy: "whitelist"` 与非空 `write_whitelist` 时实际不生效（已有文档标注为待优化）。
-2. **复杂闭环验证难以沉淀为可复用回归套件**：每次调通一个复杂状态机（如 `p106` 的“冷启动 → 上电 → 到准备位置 → 48 辆小车校验 → 凸轮多圈运行”）后，临时验证脚本往往随手删掉，后续改代码无法一键回归，也缺少失败自动留证（Trace + Logger + 自动还原变量）的统一框架。
-3. **测试台架 / 真实 PLC 缺少分级预算与实战验收**：当前下载总超时在 `config/defaults/base.json` 被硬限制在 `1~60` 秒（对网络较慢或大工程真机可能截断合法下载）；且所有历史可靠性验收均基于回环 ARsim，尚未在专用物理测试 PLC 上完成端到端验收。
+1. **角色天花板与写策略耦合、作用域错位**：
+   - `role` 定义在 `targets.<name>` 级，但 `pvi.write_policy / write_whitelist / write_blacklist` 仅挂在工程顶层，多目标工程无法同时表达“ARsim 放开调试 + 物理测试 PLC 严格白名单”；
+   - `src/br_plc_toolchain/policy/runtime.py` 中 `role == "arsim" and mode != "blacklist"` 直接绕过白名单校验，导致 ARsim 显式配置 `write_policy: "whitelist"` 时静默失效；
+   - `pvi_write_error` 缺少不可变 Safety / 物理 I/O 底层护栏。
+2. **复杂闭环验证难以沉淀为可复用回归套件**：缺少基于 `PviClient` 的统一回归夹具，无法自动串起分步计时、后台 Trace、失败自动 Logger 取证与异常安全变量还原。
+3. **测试台架 / 真实 PLC 缺少分级超时与严格下载检查**：`download.timeout_seconds` 硬限 `1~60` 秒，不区分 `arsim` 与 `dedicated_test_plc`；`Test-DownloadSafety` 对 `dedicated_test_plc` 将部分元数据不匹配降级为告警而非默认阻断；且尚无真机端到端验收记录。
 
 本阶段完成上述 **3 项工程化与安全收口任务**。
 
@@ -21,31 +24,42 @@
 
 | 模块 | 现有文件 | 现状与限制 |
 | :--- | :--- | :--- |
-| 运行时写策略 | `src/br_plc_toolchain/policy/runtime.py` | 第 23-24 行：`if role == "arsim" and mode != "blacklist": return None`，忽略 ARsim 的白名单配置 |
-| 下载超时配置 | `config/defaults/base.json`<br>`tools/mcp_server/download.py` | `download.timeout_seconds` 硬限 `1~60` 秒，不区分 `arsim` 与 `test_plc` |
-| 下载安全检查 | `tools/plc_toolchain.ps1`（`Test-DownloadSafety`） | 对可信开发目标把部分 CPU/版本/配置/分区元数据不匹配降级为告警 |
-| 公开 Python SDK | `src/br_plc_toolchain/client.py`<br>`src/br_plc_toolchain/__init__.py` | 已提供 `PviClient`（读/写/Trace/`wait_until`），缺少带自动留证与自动还原的场景回归夹具 |
+| 运行时写策略 | `src/br_plc_toolchain/policy/runtime.py` | 第 23-24 行忽略 ARsim 白名单；不支持 `allow_all`；无 `targets.<name>.pvi` 覆盖；无不可变 Safety 拦截 |
+| 工程配置校验与初始化 | `src/br_plc_toolchain/config/loader.py`<br>`tools/mcp_server/project_init.py` | 顶层 `pvi.write_policy` 仅接受 `whitelist`/`blacklist`；`arsim` 模板默认写入 `whitelist: []` |
+| 下载超时与安全检查 | `config/defaults/base.json`<br>`tools/mcp_server/download.py`<br>`tools/plc_toolchain.ps1` | `download.timeout_seconds` 硬限 `1~60` 秒；`dedicated_test_plc` 与 `arsim` 同样把元数据不匹配降级为告警 |
+| 公开 Python SDK | `src/br_plc_toolchain/client.py`<br>`src/br_plc_toolchain/__init__.py` | 已提供 `PviClient`，缺少带自动留证与自动还原的 `ScenarioRunner` |
 
 ---
 
 ## 3. 详细实施方案
 
-### 3.1 收紧并明确 PVI 写策略语义（所见即所得）
+### 3.1 解耦角色天花板与写策略，支持目标级 `pvi` 覆盖（所见即所得）
 
-1. **修改 `src/br_plc_toolchain/policy/runtime.py`**
-   - 支持显式三种 `write_policy`：`whitelist` | `blacklist` | `allow_all`（`allow_all` **仅限 `role == "arsim"`**，物理测试 PLC 和生产机配置 `allow_all` 直接报错拒绝）；
-   - 明确 `role == "arsim"` 的精确规则：
-     - 未配置 `write_policy` 且未配置白/黑名单 → 默认等效 `allow_all`（保持默认体验平滑）；
-     - 显式配置 `write_policy: "whitelist"` 且 `write_whitelist` **非空** → **严格按白名单校验**，不再静默绕过；
-     - 显式配置 `write_policy: "whitelist"` 且 `write_whitelist` 为空 → 拒绝写入并提示“ARsim 如需放开全部可写变量，请将 `write_policy` 设为 `allow_all` 或切换为带保护项的 `blacklist`”（同时更新 `config/examples/br-auto-dev.example.json` 示例，避免新工程踩坑）；
-     - 显式配置 `write_policy: "blacklist"` → 按黑名单拦截（建议默认模板自带 `*Safety*`、`gIOCtrl*`、`IOModule:*` 护栏）。
-   - **不可变底层护栏**：无论任何角色或 `write_policy`，变量路径命中不可变 Safety 模式时永久拒绝写入。
-2. **同步更新配置校验与文档**：在 `loader.py`、`README.md` 和 `config/examples/` 中同步说明，彻底消除“配置写了白名单却不起作用”的安全隐患。
+采用正交两层模型，彻底消除 `role` 与 `write_policy` 的职责重叠：
+
+1. **`role` 仅定义设备身份与硬性安全天花板（共 3 个合法配置值）**
+   - `arsim`：本机仿真器（必须是 loopback IP；允许 ARsim 生命周期管理、`allow_all` 写策略、只接收 AR000 包）；
+   - `dedicated_test_plc`：专用物理测试 PLC（只接收物理包；禁止 `allow_all` 与 `bypass_download_safety`；下载/重启默认关闭，需显式开启；默认启用 `strict_download_check: true`）；
+   - `production`：生产 PLC（硬熔断：永久拒绝一切写入、下载与重启，无视任何局部开关）；
+   - （内部兜底态 `unregistered`：未登记的非回环 IP 默认只读，拒绝写入/下载/重启）。
+2. **写策略支持目标级覆盖（向后兼容顶层 `pvi`）**
+   - `br-auto-dev.json` 允许在 `targets.<name>.pvi` 中配置该目标专属的 `enabled`、`write_policy`、`write_whitelist`、`write_blacklist`、`restore_writes` 等字段；
+   - 解析顺序：`targets.<name>.pvi` 覆盖顶层 `pvi`（单目标工程可继续只配顶层 `pvi`，100% 向后兼容）。
+3. **修改 `src/br_plc_toolchain/policy/runtime.py` 与 `src/br_plc_toolchain/config/loader.py`**
+   - 支持三种 `write_policy`：`whitelist` | `blacklist` | `allow_all`（`allow_all` **仅限 `role == "arsim"`**，其他角色在配置加载期与运行期均直接拒绝）；
+   - **不可变底层护栏**：无论任何 `role` 或 `write_policy`（含 `arsim` + `allow_all`），变量路径命中不可变 Safety / 物理 I/O 模式（`*safety*`、`*safeio*`、`*physicalio*`、`*iomap*`、`iomodule:*`）时永久拒绝写入；
+   - **所见即所得的精确规则**：
+     - `role == "arsim"` 且有效 `pvi` 未显式设置 `write_policy` 且未配置非空名单 → 默认等效 `allow_all`；
+     - 显式配置 `write_policy: "whitelist"` 且 `write_whitelist` **非空** → **无论 `arsim` 还是 `dedicated_test_plc`，均严格按白名单校验**；
+     - 显式配置 `write_policy: "whitelist"` 且 `write_whitelist` 为空 → 拒绝写入（对 `arsim` 明确提示可设为 `allow_all` 或切换 `blacklist`）；
+     - 显式配置 `write_policy: "blacklist"` → 按黑名单拦截；
+     - `dedicated_test_plc` 未配 `write_policy` 时默认 `whitelist`（空名单即拒写）。
+4. **同步更新模板与文档**：更新 `config/examples/br-auto-dev.example.json`、`tools/mcp_server/project_init.py`（`arsim` 模板默认 `write_policy: "allow_all"`）、`README.md` 与 `SKILL.md`。
 
 ### 3.2 公开场景回归测试脚手架（`ScenarioRunner`）
 
 1. **新建 `src/br_plc_toolchain/testing/scenario.py` 并从顶层 `br_plc_toolchain` 导出**
-   - 设计为基于 `PviClient` 的轻量 Python 夹具（不增加冗余 MCP 工具，直接服务 AI 与工程师编写项目级回归脚本）：
+   - 基于 `PviClient` 的轻量 Python 夹具：
      ```python
      from br_plc_toolchain import PviClient, ScenarioRunner
 
@@ -64,39 +78,35 @@
              ctx.assert_eventually("Main:eState", lambda v: v == 3, timeout_s=10.0)
      ```
    - 核心能力：
-     - **结构化分步执行与计时**：记录每个 `step` 的起止时间、断言结果、失败堆栈；
-     - **自动后台 Trace**：用例启动自动开启 `start_trace`，结束自动 `stop_trace` 并把 `trace_file` 挂入报告；
-     - **失败自动取证**：任一断言失败或异常时，自动触发 `plc_read_logger(mode="aggregate")` 拉取最近 Error/Warning 快照并写入报告；
-     - **异常安全还原（`finally`）**：退出时自动按 `br-auto-dev.json` 的 `pvi.restore_writes`（或用例注册的 `on_cleanup` 回调）还原控制变量，并记录还原是否全部读回成功；
-     - **结构化产出**：每次运行生成 `var/scenarios/<timestamp>_<name>.json` 与易读 Markdown 摘要。
-2. **提供 1 份开箱即用的参考回归模板**（`docs/examples/scenario_regression_template.py`），并在 `SKILL.md` 中说明“复杂状态机修复验收通过后，如何沉淀为项目级回归脚本”。
+     - **结构化分步执行与计时**：记录每个 `step` / `assert_eventually` 的起止时间、耗时、结果、失败堆栈；
+     - **自动后台 Trace**：进入上下文自动 `start_trace`，退出自动 `stop_trace` 并将 `trace_file` 与采样统计写入报告；
+     - **失败自动取证**：任一步骤失败或异常时，自动采集 Logger 聚合摘要（支持内置调用 `diagnose_loggers` 或注入自定义 `logger_fetcher`）并附入报告；
+     - **异常安全还原（`finally`）**：退出时按目标有效 `pvi.restore_writes` 与 `ctx.on_cleanup(...)` 回调还原变量，校验读回结果并明确记录 `restore_ok`（失败绝不静默吞错）；
+     - **结构化产出**：每次运行生成 `var/scenarios/<timestamp>_<name>.json` 与易读 Markdown 摘要（`<timestamp>_<name>.md`）。
+2. **提供参考模板与指引**：新增 `docs/examples/scenario_regression_template.py`，并在 `.agents/skills/br-plc-toolchain/SKILL.md` 中补充回归沉淀指引。
 
 ### 3.3 面向测试台架 / 真实 PLC 的分级超时与安全护栏
 
-1. **下载超时按目标角色分级（`config/defaults/base.json`、`tools/mcp_server/download.py`）**
-   - `download.timeout_seconds`（ARsim 默认上限）：保持 `60` 秒；
-   - 新增 `download.physical_timeout_seconds`（物理测试 PLC 上限）：默认 `180` 秒（允许工程配置在 `30~300` 秒范围内调整），避免真机网络传输大 RUC 包在 60 秒被误截断；
-   - `production` 角色依然在所有下载/重启/写入路径硬拒绝。
-2. **收紧物理测试 PLC 的下载安全检查选项**
-   - 对 `role == "test_plc"` 增加可配置项 `strict_download_check: true`（默认开启）：当物理目标的 CPU 类型、AR 大版本或配置身份无法确认或存在不匹配时，默认**阻断而非降级为告警**，必须由用户明确核实后方可覆盖；
-   - 严禁在 `role == "test_plc"` 上使用 `bypass_download_safety`。
+1. **下载超时按目标角色分级（`config/defaults/base.json`、`tools/mcp_server/download.py`、`tools/mcp_server/handlers/download.py`）**
+   - `download.timeout_seconds`（`arsim` 上限）：保持 `60` 秒（允许 `1~60` 秒）；
+   - 新增 `download.physical_timeout_seconds`（`dedicated_test_plc` 上限）：默认 `180` 秒（允许工程配置在 `30~300` 秒范围内调整）；
+   - `production` 角色在服务端下载/检查入口直接返回 `POLICY_DENIED` 硬拒绝。
+2. **收紧物理测试 PLC 的下载安全检查（`loader.py`、`schemas.py`、`handlers/download.py`、`toolchain.py`、`tools/plc_toolchain.ps1`）**
+   - 对 `role == "dedicated_test_plc"` 增加可配置项 `strict_download_check`（默认 `true`）：当物理目标的 CPU 型号、订货号、RuntimeType、AR 版本、配置 ID/版本、分区布局或安装模式无法确认或存在不匹配时，默认**阻断而非降级为告警**；仅当用户显式设置 `strict_download_check: false` 时才允许降级为兼容性告警；
+   - 严禁在 `role == "dedicated_test_plc"`（及任何非 `arsim` 角色）上使用 `bypass_download_safety` / `force_arsim_download`，在服务端即直接返回 `POLICY_DENIED`。
 
 ---
 
 ## 4. 自主开发测试与验收规程（分两段执行）
 
-### 4.1 第一段：自动化单元测试与本机 ARsim 端到端验收（AI 可完全自主完成）
+### 4.1 第一段：自动化单元测试与本机 ARsim 端到端验收
 
 1. **新增自动化单元测试（`pytest`）**：
-   - `tests/test_runtime_policy_v2.py`：全矩阵覆盖 `arsim` / `test_plc` / `production` × `whitelist`（空/非空）/ `blacklist` / `allow_all` / Safety 不可变拦截；
-   - `tests/test_scenario_runner.py`：
-     - 正常多步通过 → 产出 JSON + Markdown 报告、Trace 自动关闭、`restore_writes` 自动执行；
-     - 中途断言失败 → 自动触发 Logger 取证、仍然执行 `restore_writes` 还原、报告状态为 `FAIL` 且保留完整证据路径；
-     - 还原阶段失败 → 明确标注 `restore_ok: false` 而不静默吞错；
-   - `tests/test_physical_plc_guardrails.py`：验证 `test_plc` 超时预算（最高 300 秒）、`strict_download_check=true` 阻断元数据不匹配、`bypass_download_safety` 对 `test_plc` 永久拒绝、`production` 全路径拒绝。
+   - `tests/test_runtime_policy_v2.py`：全矩阵覆盖 `arsim` / `dedicated_test_plc` / `production` / `unregistered` × `whitelist`（空/非空）/ `blacklist` / `allow_all` / 目标级 `targets.<name>.pvi` 覆盖 / Safety 不可变拦截；
+   - `tests/test_scenario_runner.py`：正常多步通过（JSON + Markdown + Trace + `restore_writes`）、中途断言失败（自动 Logger 取证 + 仍执行还原 + `FAIL` 报告）、还原阶段失败（明确 `restore_ok: false`）；
+   - `tests/test_physical_plc_guardrails.py`：验证 `dedicated_test_plc` 超时预算（30~300 秒）、`strict_download_check=true` 阻断元数据不匹配、`bypass_download_safety` 非 ARsim 永久返回 `POLICY_DENIED`、`production` 全路径拒绝。
 2. **全套回归命令**：
    ```powershell
-   cd C:\Users\BR\codex_ws\br_device_autodev
    .\.venv\Scripts\python.exe -m pytest -v > var\verification\phase4-YYYYMMDD\pytest.log 2>&1
    .\.venv\Scripts\python.exe scripts\maintenance\generate_mcp_docs.py --check
    ```
@@ -104,31 +114,18 @@
 
 | Case ID | 验收项 | 操作步骤 | 通过标准 |
 | :--- | :--- | :--- | :--- |
-| **P4-ARSIM-01** | ARsim 白名单真正生效 | 对测试目标配置 `write_policy="whitelist"` 且仅列入 1 个变量，分别写名单内与名单外变量 | 名单内写入成功；名单外返回 `POLICY_DENIED` |
-| **P4-ARSIM-02** | `ScenarioRunner` 正常回归闭环 | 在本机 AS6 ARsim 上运行一个基于 `ScenarioRunner` 的多步回归脚本（含 20 ms Trace、状态等待与退出自动还原） | 报告状态 `PASS`，Trace 文件完整可读，退出后测试变量已还原为初始值 |
-| **P4-ARSIM-03** | `ScenarioRunner` 失败自动留证与还原 | 故意注入一个不可能满足的断言条件触发失败 | 报告状态 `FAIL`，自动附带 Trace 与 Logger 聚合快照，且 `restore_writes` 仍完整执行 |
+| **P4-ARSIM-01** | ARsim 白名单真正生效 & 目标级覆盖 | 对测试目标配置 `write_policy="whitelist"` 且仅列入 1 个变量，分别写名单内与名单外变量，并验证 Safety 模式拦截 | 名单内写入成功；名单外与 Safety 变量均被拒绝 |
+| **P4-ARSIM-02** | `ScenarioRunner` 正常回归闭环 | 在本机 AS6 ARsim 上运行多步回归脚本（含 Trace、状态等待与退出自动还原） | 报告状态 `PASS`，Trace 文件完整可读，退出后测试变量已还原为初始值 |
+| **P4-ARSIM-03** | `ScenarioRunner` 失败自动留证与还原 | 故意注入不可能满足的断言触发失败 | 报告状态 `FAIL`，自动附带 Trace 与 Logger 聚合快照，且 `restore_writes` 仍完整执行 |
 | **P4-ARSIM-04** | 全量现有下载可靠性复测 | 运行 `scripts/verify_arsim_downloads.py` 进行抽样回归（至少 10 次连续下载与 1 次断流恢复） | 全部可闭合查询状态，无残留进程，不退化既有可靠性 |
 
 ### 4.2 第二段：专用物理测试 PLC 专项验收（需用户显式授权后执行）
 
 > [!IMPORTANT]
-> 本段涉及真实硬件，**绝不可在无用户明确授权和指定专用测试台架 IP 的情况下自动执行**。如验收时尚无可用物理测试 PLC，第一段验收完成后可先交付 `0.19.0a1`，并将本段状态标注为 `PENDING_HARDWARE` 待上台架补测。
+> 本段涉及真实硬件，**绝不可在无用户明确授权和指定专用测试台架 IP 的情况下自动执行**。如验收时尚无可用物理测试 PLC，第一段验收完成后先交付 `0.19.0a1`，并将本段状态标注为 `PENDING_HARDWARE` 待上台架补测。
 
-获得用户授权并确认台架处于安全空载状态后，按顺序执行以下 6 项真机验收（不得跳过前置检查）：
-
-| Case ID | 验收项 | 操作步骤 | 通过标准 |
-| :--- | :--- | :--- | :--- |
-| **P4-PLC-01** | 只读探针与安全检查 | `plc_probe_target` → `plc_describe_ruc_package` → `plc_check_download`（启用 `strict_download_check=true`） | CPU 型号、AR 版本、配置身份完整匹配，无未解释阻断项 |
-| **P4-PLC-02** | 真机只读发现与变量读取 | `plc_discover_runtime_target` → `plc_read_pvi_batch` → `plc_read_logger(mode="aggregate")` | 成功读回在线变量与非 Safety Logger 摘要 |
-| **P4-PLC-03** | 真机安全护栏负向测试 | 尝试写非白名单变量、尝试 `bypass_download_safety=true`、尝试读取 Safety Logger | 全部在服务端被 `POLICY_DENIED` 拦截，未向真机下发任何危险写操作 |
-| **P4-PLC-04** | 真机受控白名单写与读回 | 经用户确认 1 个安全无动作标志变量，先读原值 → 写同值/可逆测试值 → 读回校验 → 还原原值 | 写回校验一致，审计日志完整记录 |
-| **P4-PLC-05** | 真机 RUC 下载与结果恢复 | 生成 `request_id` → `plc_download_ruc(execute=true)` → `plc_get_download_result(request_id)` → 后置只读探针与变量确认 | 记录实际传输耗时（验证 >60 秒预算生效），状态回到 `RUN`，无残留 `PVITransfer` |
-| **P4-PLC-06** | 真机 Warmstart（仅用户单独授权时） | `plc_control_runtime(action="warmstart", execute=true)` → 确认恢复 `RUN` | 正常重启并重连，审计与日志齐全 |
+获得用户授权并确认台架处于安全空载状态后，按顺序执行 `P4-PLC-01` ~ `P4-PLC-06`（只读探针与严格安全检查、只读发现与读取、安全护栏负向测试、受控白名单写与读回、真机 RUC 下载与结果恢复、授权 Warmstart）。
 
 ### 4.3 必须交付的完整验收报告
 
-实施完成后，生成 `docs/verification/phase4-verification-YYYYMMDD.md`（原始证据存入 `var/verification/phase4-YYYYMMDD/`），报告必须包含：
-1. **自动化测试统计**：总用例数、新增用例数、通过/失败数、`pytest.log` 路径、`generate_mcp_docs.py --check` 结果。
-2. **第一段 ARsim 实测矩阵（P4-ARSIM-01 ~ P4-ARSIM-04）**：附 `ScenarioRunner` 产出的 PASS 与 FAIL 两份完整报告路径与摘要。
-3. **第二段物理测试 PLC 验收记录（P4-PLC-01 ~ P4-PLC-06）**：如已执行，附上硬件型号、AR 版本、每项耗时、下载与审计证据路径；如暂未接入硬件，明确标注 `PENDING_HARDWARE` 及未验证边界（**不得用 ARsim 结果替代真机验收结论**）。
-4. **工具链发布就绪评估**：汇总 Phase 1~4 全部遗留项与已知限制，给出是否具备升级至 `1.0.0` 基线的明确结论。
+生成 `docs/verification/phase4-verification-YYYYMMDD.md`（原始证据存入 `var/verification/phase4-YYYYMMDD/`），包含自动化测试统计、第一段 ARsim 实测矩阵、第二段物理测试 PLC 验收记录（或 `PENDING_HARDWARE` 说明）以及工具链 `1.0.0` 发布就绪评估。

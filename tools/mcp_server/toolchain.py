@@ -288,6 +288,7 @@ def run_plc_toolchain(
     execute: bool = False,
     force_arsim_download: bool = False,
     bypass_download_safety: bool = False,
+    strict_download_check: bool | None = None,
     settle_ms: int | None = None,
     start_wait_seconds: int | None = None,
     timeout_seconds: int = 60,
@@ -420,6 +421,8 @@ def run_plc_toolchain(
         args.append("-ForceArsimDownload")
     if bypass_download_safety:
         args.append("-BypassDownloadSafety")
+    if strict_download_check is not None:
+        args.extend(["-StrictDownloadCheck", "true" if strict_download_check else "false"])
     if start_wait_seconds is not None:
         args.extend(["-StartWaitSeconds", str(start_wait_seconds)])
     if settle_ms is not None:

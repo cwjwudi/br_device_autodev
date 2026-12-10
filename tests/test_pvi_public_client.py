@@ -232,14 +232,14 @@ def test_pvi_client_security_policies_cannot_be_bypassed(tmp_path) -> None:
     service = RuntimePviService(manager=manager, discovery_root=tmp_path / "discovery")
 
     with PviClient.from_project(project_dir, trace_root=tmp_path / "traces", service=service) as plc:
-        # Blacklist enforced on write and write_many
-        with pytest.raises(PermissionError, match="blacklist"):
+        # Blacklist and immutable Safety guardrails enforced on write and write_many
+        with pytest.raises(PermissionError, match="blacklist|guardrail"):
             plc.write("Main:bSafetyStop", True, execute=True)
         with pytest.raises(PermissionError, match="blacklist"):
             plc.write("gIOCtrl.Out1", True, execute=True)
-        with pytest.raises(PermissionError, match="blacklist"):
+        with pytest.raises(PermissionError, match="blacklist|guardrail"):
             plc.write("IOModule:Do01", True, execute=True)
-        with pytest.raises(PermissionError, match="blacklist"):
+        with pytest.raises(PermissionError, match="blacklist|guardrail"):
             plc.write_many([("Main:bStart", True), ("Main:bSafetyStop", True)], execute=True)
         partial = plc.write_many(
             [("Main:bStart", True), ("Main:bSafetyStop", True)],
@@ -249,7 +249,7 @@ def test_pvi_client_security_policies_cannot_be_bypassed(tmp_path) -> None:
         assert partial["ok"] is False
         assert partial["results"][0]["ok"] is True
         assert partial["results"][1]["ok"] is False
-        assert "blacklist" in partial["results"][1]["error"]
+        assert ("blacklist" in partial["results"][1]["error"]) or ("guardrail" in partial["results"][1]["error"])
 
         # execute=False denied
         with pytest.raises(PermissionError, match="execute=true"):

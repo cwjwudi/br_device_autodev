@@ -27,6 +27,7 @@ param(
     [switch]$ManagedDownload,
     [switch]$ForceArsimDownload,
     [switch]$BypassDownloadSafety,
+    [string]$StrictDownloadCheck = "",
     [switch]$Execute
 )
 
@@ -1171,6 +1172,17 @@ function Test-DownloadSafety {
     $isArsimTarget = ($targetConfig.role -match "arsim")
     $targetRole = ([string]$targetConfig.role).ToLowerInvariant()
     $isTrustedDevelopmentTarget = $targetRole -in @("arsim", "dedicated_test_plc")
+    $strictCheck = $false
+    if ($StrictDownloadCheck -and $StrictDownloadCheck.Trim() -ne "") {
+        $strictCheck = ($StrictDownloadCheck.Trim().ToLowerInvariant() -in @("true", "1", "yes"))
+    }
+    elseif ($targetConfig.PSObject.Properties['strict_download_check'] -and $null -ne $targetConfig.strict_download_check) {
+        $strictCheck = [bool]$targetConfig.strict_download_check
+    }
+    elseif ($targetRole -eq "dedicated_test_plc") {
+        $strictCheck = $true
+    }
+    $relaxCompatibility = [bool]($isArsimTarget -or ($targetRole -eq "dedicated_test_plc" -and -not $strictCheck))
     $safetyBypassed = [bool](($BypassDownloadSafety -or $ForceArsimDownload) -and $isArsimTarget)
     $targetPartitionLayout = if ($probe.partition_layout) { [string]$probe.partition_layout } else { [string]$targetConfig.partition_layout }
     $packagePartitionLayout = if ($packageInfo.partition_layout) {
@@ -1314,10 +1326,10 @@ function Test-DownloadSafety {
         $warnings.Add("force_arsim_download is deprecated; use bypass_download_safety instead.")
     }
 
-    # ARsim and dedicated test PLCs are trusted development targets. Detailed
-    # package identity comparisons remain useful diagnostics, but do not block
-    # a full RUC transfer. Only the small, explicit hard boundary below does.
-    if ($isTrustedDevelopmentTarget) {
+    # ARsim (and dedicated test PLCs only when strict_download_check=false) downgrade
+    # package compatibility mismatches to warnings while keeping the hard boundary below.
+    # Physical test PLCs default to strict_download_check=true and block on mismatch.
+    if ($relaxCompatibility) {
         foreach ($reason in @($reasons)) {
             $warnings.Add($(if ($safetyBypassed) { "BYPASSED: $reason" } else { "Compatibility warning: $reason" }))
         }
@@ -1377,6 +1389,7 @@ function Test-DownloadSafety {
         transfer_policy = $transferPolicy
         force_arsim_download = [bool]$ForceArsimDownload
         safety_bypassed = $safetyBypassed
+        strict_download_check = $strictCheck
         error_codes = @($errorCodes | Select-Object -Unique)
         reasons = @($reasons)
         warnings = @($warnings)

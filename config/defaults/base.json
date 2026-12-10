@@ -4,7 +4,8 @@
     "queue_timeout_seconds": 120
   },
   "download": {
-    "timeout_seconds": 60
+    "timeout_seconds": 60,
+    "physical_timeout_seconds": 180
   },
   "runtime": {
     "discovery_enabled": true,

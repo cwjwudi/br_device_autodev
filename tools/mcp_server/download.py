@@ -23,20 +23,62 @@ CANCELLED: ContextVar[threading.Event | None] = ContextVar("download_cancelled",
 CLEANUP_RESERVE = 0.5
 
 
-def download_timeout(project: dict[str, Any], requested: int | None) -> int:
+def download_timeout(
+    project: dict[str, Any],
+    requested: int | None,
+    *,
+    target_role: str = "arsim",
+) -> int:
     from br_plc_toolchain.config.loader import load_json_config
 
-    def configured(data: Any, path: str) -> int:
+    role = str(target_role or "arsim").strip().lower()
+    is_physical = role in ("dedicated_test_plc", "test_plc")
+
+    def configured_arsim(data: Any, path: str) -> int:
         value = data.get("timeout_seconds") if isinstance(data, dict) else None
         if type(value) is not int or not 1 <= value <= 60:
             raise ValueError(f"{path} download.timeout_seconds must be an integer from 1 to 60.")
         return value
 
-    maximum = configured(load_json_config(DOWNLOAD_DEFAULTS).get("download"), str(DOWNLOAD_DEFAULTS))
-    project_maximum = configured(project["download"], "Project") if "download" in project else maximum
+    def configured_physical(data: Any, path: str, *, required: bool) -> int | None:
+        if not isinstance(data, dict):
+            raise ValueError(f"{path} download configuration must be an object.")
+        if "physical_timeout_seconds" not in data:
+            if required:
+                raise ValueError(
+                    f"{path} download.physical_timeout_seconds must be an integer from 30 to 300."
+                )
+            return None
+        value = data.get("physical_timeout_seconds")
+        if type(value) is not int or not 30 <= value <= 300:
+            raise ValueError(
+                f"{path} download.physical_timeout_seconds must be an integer from 30 to 300."
+            )
+        return value
+
+    defaults_download = load_json_config(DOWNLOAD_DEFAULTS).get("download")
+    if is_physical:
+        default_max = configured_physical(defaults_download, str(DOWNLOAD_DEFAULTS), required=True)
+        assert default_max is not None
+        project_max = default_max
+        if "download" in project:
+            proj_dl = project["download"]
+            parsed = configured_physical(proj_dl, "Project", required=False)
+            if parsed is not None:
+                project_max = parsed
+            elif "timeout_seconds" in proj_dl:
+                project_max = configured_arsim(proj_dl, "Project")
+        effective_max = project_max
+    else:
+        default_max = configured_arsim(defaults_download, str(DOWNLOAD_DEFAULTS))
+        project_max = (
+            configured_arsim(project["download"], "Project") if "download" in project else default_max
+        )
+        effective_max = min(default_max, project_max)
+
     if requested is not None and (type(requested) is not int or requested < 1):
         raise ValueError("Download timeout_seconds must be a positive integer.")
-    return min(maximum, project_maximum, requested if requested is not None else maximum)
+    return min(effective_max, requested) if requested is not None else effective_max
 
 
 def read_transfer_log(path: Path) -> tuple[str, str | None]:
