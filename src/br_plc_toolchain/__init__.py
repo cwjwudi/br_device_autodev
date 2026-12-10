@@ -6,7 +6,7 @@ from .project import inspect_project
 from .services import PviTraceError, RuntimePviService, TraceManager
 from .testing import ScenarioContext, ScenarioRunner
 
-__version__ = "0.19.0a1"
+__version__ = "0.20.0a1"
 
 __all__ = [
     "__version__",

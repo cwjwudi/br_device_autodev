@@ -923,6 +923,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "duration_seconds": {"type": "integer", "minimum": 1, "maximum": 600, "default": 30},
                 "interval_ms": {"type": "integer", "minimum": 20, "default": 500},
+                "sampling_mode": {
+                    "type": "string",
+                    "enum": ["auto", "cyclic_push", "async_batch", "polling_fast"],
+                    "default": "auto",
+                },
             },
             "variables",
         ),

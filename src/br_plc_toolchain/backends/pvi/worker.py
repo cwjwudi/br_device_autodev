@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Callable, Mapping
 
+from .c_batch import PviBatchTransportError, drain_pvi_events, get_batch_read_mode, read_many_async
+from .cyclic_trace import CyclicSubscription
 from .models import PviTarget, Scope, VariableRef
 from .values import coerce_write_value, json_safe, values_equal
 
@@ -89,6 +91,7 @@ class PviWorker:
         self._var_meta_cache: dict[tuple[str, str | None, str], tuple[str, Any, bool, bool]] = {}
         self._var_list_cache: dict[tuple[str, str | None], tuple[float, str, list[str]]] = {}
         self._var_list_cache_ttl_s: float = 30.0
+        self._cyclic_traces: dict[str, CyclicSubscription] = {}
         self._manager_connected = False
         self._cpu_connected = False
         self._last_cpu_error: int | None = None
@@ -185,11 +188,15 @@ class PviWorker:
             "write": self._write,
             "write_many": self._write_many,
             "restart": self._restart,
+            "cyclic_trace_start": self._cyclic_trace_start,
+            "cyclic_trace_snapshot": self._cyclic_trace_snapshot,
+            "cyclic_trace_stop": self._cyclic_trace_stop,
         }
         try:
             while not self._stop.is_set():
+                poll_timeout = 0.001 if self._cyclic_traces else self.target.event_poll_s
                 try:
-                    command = self._commands.get(timeout=self.target.event_poll_s)
+                    command = self._commands.get(timeout=poll_timeout)
                 except queue.Empty:
                     self._do_events()
                     continue
@@ -230,6 +237,7 @@ class PviWorker:
         self._manager_connected = bool(connected)
         if not connected:
             self._cpu_connected = False
+            self._close_all_cyclic_traces()
             self._tasks.clear()
             self._variables.clear()
             self._var_meta_cache.clear()
@@ -247,6 +255,7 @@ class PviWorker:
         self._last_cpu_error = int(error)
         self._cpu_connected = error == 0
         if error != 0:
+            self._close_all_cyclic_traces()
             self._variables.clear()
             self._var_meta_cache.clear()
             self._var_list_cache.clear()
@@ -255,7 +264,7 @@ class PviWorker:
         if self._connection is None:
             return
         try:
-            self._connection.doEvents()
+            drain_pvi_events(self._connection, max_events=256)
             self._last_event_error = None
         except Exception as exc:
             self._last_event_error = repr(exc)
@@ -298,6 +307,8 @@ class PviWorker:
             "last_event_error": self._last_event_error,
             "cached_tasks": len(self._tasks),
             "cached_variables": len(self._variables),
+            "active_cyclic_traces": len(self._cyclic_traces),
+            "active_cyclic_links": sum(sub.active_links for sub in self._cyclic_traces.values()),
         }
         if not self._manager_connected or not self._cpu_connected:
             unavailable = {"ok": False, "error": "PVI CPU is not connected"}
@@ -672,7 +683,64 @@ class PviWorker:
             "writable": writable,
         }
 
-    def _read_many(self, refs: list[VariableRef]) -> dict[str, Any]:
+    def _read_many(self, refs: list[VariableRef], *, batch_mode: str | None = None) -> dict[str, Any]:
+        mode = (batch_mode or get_batch_read_mode()).strip().lower()
+        # Batch-link any missing tasks and variables with a single link wait
+        # instead of serial N * variable_link_wait_s waits.
+        self._batch_link_missing(refs)
+
+        if mode == "async" and self._can_use_async_batch():
+            return self._read_many_async_path(refs)
+        return self._read_many_serial_path(refs)
+
+    def _can_use_async_batch(self) -> bool:
+        if self._connection is None:
+            return False
+        h_pvi = getattr(self._connection, "_hPvi", None)
+        return h_pvi is not None
+
+    def _batch_link_missing(self, refs: list[VariableRef]) -> None:
+        if self._cpu is None:
+            return
+        missing_tasks: list[str] = []
+        seen_tasks: set[str] = set()
+        for ref in refs:
+            ref.validate()
+            if ref.scope == "task":
+                task_name = str(ref.task)
+                if task_name not in self._tasks and task_name not in seen_tasks:
+                    seen_tasks.add(task_name)
+                    missing_tasks.append(task_name)
+        if missing_tasks:
+            from pvi import Task
+
+            for task_name in missing_tasks:
+                self._tasks[task_name] = Task(self._cpu, task_name)
+            self._pump_for(self.target.variable_link_wait_s)
+
+        missing_vars: list[VariableRef] = []
+        seen_keys: set[tuple[str, str | None, str]] = set()
+        for ref in refs:
+            if ref.key not in self._variables and ref.key not in seen_keys:
+                seen_keys.add(ref.key)
+                missing_vars.append(ref)
+        if missing_vars:
+            from pvi import Variable
+
+            created_any = False
+            for ref in missing_vars:
+                try:
+                    parent = self._tasks[str(ref.task)] if ref.scope == "task" else self._cpu
+                    self._variables[ref.key] = Variable(parent, ref.name, RF=0)
+                    created_any = True
+                except Exception as exc:
+                    if is_pvi_transport_error(exc):
+                        raise
+                    LOG.debug("Batch link skipped %s: %r", ref.canonical, exc)
+            if created_any:
+                self._pump_for(self.target.variable_link_wait_s)
+
+    def _read_many_serial_path(self, refs: list[VariableRef]) -> dict[str, Any]:
         results: list[dict[str, Any]] = []
         for index, ref in enumerate(refs):
             try:
@@ -693,6 +761,60 @@ class PviWorker:
                         f"PVI_CONNECTION_LOST: batch read aborted after {ref.canonical}: {exc}"
                     ) from exc
         return {"ok": all(item["ok"] for item in results), "results": results}
+
+    def _read_many_async_path(self, refs: list[VariableRef]) -> dict[str, Any]:
+        results: list[dict[str, Any] | None] = [None] * len(refs)
+        ready_positions: list[int] = []
+        ready_items: list[tuple[VariableRef, Any, tuple[str, Any, bool, bool]]] = []
+
+        for index, ref in enumerate(refs):
+            key = ref.key
+            try:
+                variable = self._variables.get(key)
+                meta = self._var_meta_cache.get(key) if variable is not None else None
+                if variable is None or meta is None:
+                    variable = self._get_variable(ref)
+                    meta = (variable.name, variable.dataType, variable.readable, variable.writable)
+                    self._var_meta_cache[key] = meta
+                link_id = int(getattr(variable, "_linkID", 0) or 0)
+                type_desc = getattr(variable, "_type_description", None)
+                if not link_id or type_desc is None or not hasattr(type_desc, "get_buffer_size"):
+                    results[index] = self._read_fast(ref)
+                    continue
+                ready_positions.append(index)
+                ready_items.append((ref, variable, meta))
+            except Exception as exc:
+                self._var_meta_cache.pop(key, None)
+                results[index] = {"ok": False, **self._ref_dict(ref), "error": str(exc)}
+                if is_pvi_transport_error(exc):
+                    raise RuntimeError(
+                        f"PVI_CONNECTION_LOST: batch read aborted after {ref.canonical}: {exc}"
+                    ) from exc
+
+        if ready_items:
+            try:
+                batch_entries = read_many_async(
+                    h_pvi=self._connection._hPvi,
+                    connection=self._connection,
+                    items=ready_items,
+                    target_name=self.target.name,
+                    timeout_s=min(float(self.target.request_timeout_s), 15.0),
+                )
+            except PviBatchTransportError as exc:
+                for ref, _var, _meta in ready_items:
+                    self._var_meta_cache.pop(ref.key, None)
+                raise RuntimeError(f"PVI_CONNECTION_LOST: {exc}") from exc
+
+            for pos, entry in zip(ready_positions, batch_entries):
+                if not entry.get("ok"):
+                    self._var_meta_cache.pop(refs[pos].key, None)
+                results[pos] = entry
+
+        final_results = [
+            item if item is not None else {"ok": False, **self._ref_dict(refs[i]), "error": "PVI read failed"}
+            for i, item in enumerate(results)
+        ]
+        return {"ok": all(item["ok"] for item in final_results), "results": final_results}
 
     def _write(self, ref: VariableRef, value: Any) -> dict[str, Any]:
         variable = self._get_variable(ref)
@@ -894,6 +1016,7 @@ class PviWorker:
                 raise
 
         # Unlink and invalidate cached variable and task objects before re-creating them after restart
+        self._close_all_cyclic_traces()
         for obj in list(self._variables.values()) + list(self._tasks.values()):
             try:
                 if hasattr(obj, "kill"):
@@ -976,7 +1099,73 @@ class PviWorker:
             "cache_cleared": True,
         }
 
+    def _close_all_cyclic_traces(self) -> None:
+        subs = list(self._cyclic_traces.values())
+        self._cyclic_traces.clear()
+        for sub in subs:
+            try:
+                sub.close()
+            except Exception:
+                LOG.debug("Failed to close cyclic trace %s", sub.subscription_id, exc_info=True)
+
+    def _cyclic_trace_start(self, refs: list[VariableRef], interval_ms: int) -> dict[str, Any]:
+        if self._cpu is None:
+            raise RuntimeError("PVI_CONNECTION_UNAVAILABLE: CPU is not initialized")
+        # Ensure parent tasks exist in one batch wait before creating RF>0 subscriptions.
+        missing_tasks: list[str] = []
+        seen_tasks: set[str] = set()
+        for ref in refs:
+            ref.validate()
+            if ref.scope == "task":
+                task_name = str(ref.task)
+                if task_name not in self._tasks and task_name not in seen_tasks:
+                    seen_tasks.add(task_name)
+                    missing_tasks.append(task_name)
+        if missing_tasks:
+            from pvi import Task
+
+            for task_name in missing_tasks:
+                self._tasks[task_name] = Task(self._cpu, task_name)
+            self._pump_for(self.target.variable_link_wait_s)
+
+        from pvi import Variable
+
+        sub = CyclicSubscription(refs=refs, interval_ms=interval_ms)
+        try:
+            summary = sub.start(
+                parent_resolver=lambda r: self._tasks[str(r.task)] if r.scope == "task" else self._cpu,
+                variable_factory=Variable,
+                pump_fn=self._pump_for,
+                link_wait_s=self.target.variable_link_wait_s,
+            )
+            self._cyclic_traces[sub.subscription_id] = sub
+            return summary
+        except Exception:
+            sub.close()
+            raise
+
+    def _cyclic_trace_snapshot(self, subscription_id: str) -> dict[str, Any]:
+        sub = self._cyclic_traces.get(subscription_id)
+        if sub is None:
+            raise KeyError(f"Cyclic trace subscription {subscription_id!r} was not found")
+        self._do_events()
+        return sub.snapshot()
+
+    def _cyclic_trace_stop(self, subscription_id: str) -> dict[str, Any]:
+        sub = self._cyclic_traces.pop(subscription_id, None)
+        if sub is None:
+            return {
+                "ok": True,
+                "subscription_id": subscription_id,
+                "unlinked_count": 0,
+                "failed_unlink_count": 0,
+                "remaining_links": 0,
+                "event_updates_received": 0,
+            }
+        return sub.close()
+
     def _cleanup(self) -> None:
+        self._close_all_cyclic_traces()
         objects = list(self._variables.values()) + list(self._tasks.values())
         objects += [self._cpu, self._device, self._line]
         for obj in objects:

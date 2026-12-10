@@ -219,7 +219,13 @@ class RuntimePviService:
             compact["error"] = result["errors"].get(ref.canonical, "PVI read failed")
         return compact
 
-    def read_many(self, target_name: str, refs: list[VariableRef]) -> dict[str, Any]:
+    def read_many(
+        self,
+        target_name: str,
+        refs: list[VariableRef],
+        *,
+        batch_mode: str | None = None,
+    ) -> dict[str, Any]:
         """Read a de-duplicated set of variables with one worker operation.
 
         Authorization is intentionally evaluated per variable so one denied or
@@ -252,7 +258,10 @@ class RuntimePviService:
             allowed.append(ref)
 
         if allowed:
-            result = self.manager.call(target, "read_many", refs=allowed)
+            call_kwargs: dict[str, Any] = {"refs": allowed}
+            if batch_mode is not None:
+                call_kwargs["batch_mode"] = batch_mode
+            result = self.manager.call(target, "read_many", **call_kwargs)
             for item in result.get("results", []):
                 name = str(item.get("variable") or "")
                 if not name:
@@ -279,6 +288,62 @@ class RuntimePviService:
             "values": values,
             "errors": errors,
         }
+
+    def start_cyclic_trace(
+        self,
+        target_name: str,
+        refs: list[VariableRef],
+        *,
+        interval_ms: int,
+    ) -> dict[str, Any]:
+        """Start a policy-checked read-only ANSL cyclic push subscription."""
+        if not refs:
+            raise ValueError("variables must be a non-empty array")
+        if len(refs) > MAX_READ_BATCH:
+            raise ValueError(f"variables may contain at most {MAX_READ_BATCH} items")
+        target, config = self._resolve(target_name)
+        denied: dict[str, str] = {}
+        allowed: list[VariableRef] = []
+        seen: set[str] = set()
+        for ref in refs:
+            ref.validate()
+            if ref.canonical in seen:
+                continue
+            seen.add(ref.canonical)
+            decision = self.policy.authorize_read(config=config, variable=ref.canonical)
+            try:
+                self.policy.require(decision)
+            except PermissionError as exc:
+                denied[ref.canonical] = str(exc)
+                continue
+            allowed.append(ref)
+
+        if not allowed:
+            return {
+                "ok": False,
+                "subscription_id": None,
+                "active_links": 0,
+                "event_updates_received": 0,
+                "denied": denied,
+            }
+
+        result = self.manager.call(
+            target,
+            "cyclic_trace_start",
+            refs=allowed,
+            interval_ms=int(interval_ms),
+        )
+        result = dict(result)
+        result["denied"] = denied
+        return result
+
+    def snapshot_cyclic_trace(self, target_name: str, subscription_id: str) -> dict[str, Any]:
+        target, _ = self._resolve(target_name)
+        return self.manager.call(target, "cyclic_trace_snapshot", subscription_id=subscription_id)
+
+    def stop_cyclic_trace(self, target_name: str, subscription_id: str) -> dict[str, Any]:
+        target, _ = self._resolve(target_name)
+        return self.manager.call(target, "cyclic_trace_stop", subscription_id=subscription_id)
 
     def open_test_session(
         self, target_name: str, *, execute: bool, ttl_minutes: int | None = None

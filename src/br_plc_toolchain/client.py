@@ -311,13 +311,14 @@ class PviClient:
         variables: Sequence[VariableRef | str],
         *,
         chunked: bool = False,
+        batch_mode: str | None = None,
     ) -> dict[str, Any]:
         """Read up to 128 variables in one batch, or chunked when chunked=True."""
         self._ensure_open()
         if chunked:
             return self.read_chunked(variables)
         refs = self._to_refs(variables)
-        return self.service.read_many(self.target_name, refs)
+        return self.service.read_many(self.target_name, refs, batch_mode=batch_mode)
 
     def read_chunked(self, variables: Sequence[VariableRef | str]) -> dict[str, Any]:
         """Read an arbitrary number of variables in sequential 128-variable chunks."""
@@ -410,6 +411,7 @@ class PviClient:
         *,
         duration_seconds: int = 30,
         interval_ms: int = 100,
+        sampling_mode: str = "auto",
     ) -> dict[str, Any]:
         """Start a background read-only PVI trace for up to 128 variables at >=20 ms."""
         self._ensure_open()
@@ -419,6 +421,7 @@ class PviClient:
             refs,
             duration_seconds=duration_seconds,
             interval_ms=interval_ms,
+            sampling_mode=sampling_mode,
         )
 
     def trace_status(self, trace_id: str) -> dict[str, Any]:

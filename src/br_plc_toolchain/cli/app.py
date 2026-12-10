@@ -507,6 +507,12 @@ def _build_parser() -> _FriendlyArgumentParser:
     p_tr_start.add_argument("variables", nargs="+", help="Up to 128 variable specs.")
     p_tr_start.add_argument("--duration", dest="duration_seconds", type=int, default=None, help="Duration in seconds (1..600).")
     p_tr_start.add_argument("--interval-ms", type=int, default=None, help="Sampling interval in ms (>=20).")
+    p_tr_start.add_argument(
+        "--sampling-mode",
+        choices=("auto", "cyclic_push", "async_batch", "polling_fast"),
+        default=None,
+        help="Sampling mode (default: auto).",
+    )
     p_tr_start.set_defaults(handler="tool", tool_name="plc_start_pvi_trace")
 
     p_tr_status = sub_tr.add_parser("status", help="Get compact status of a trace.", parents=[global_parent, runtime_parent])
@@ -652,6 +658,8 @@ def _build_tool_arguments(tool_name: str, ns: argparse.Namespace) -> dict[str, A
                 args["duration_seconds"] = ns.duration_seconds
             if ns.interval_ms is not None:
                 args["interval_ms"] = ns.interval_ms
+            if getattr(ns, "sampling_mode", None) is not None:
+                args["sampling_mode"] = ns.sampling_mode
         elif tool_name in {"plc_get_pvi_trace_status", "plc_stop_pvi_trace"}:
             args["trace_id"] = ns.trace_id
         elif tool_name == "plc_read_pvi_trace":

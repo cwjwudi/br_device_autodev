@@ -378,6 +378,7 @@ def plc_start_pvi_trace(arguments: dict[str, Any]) -> dict[str, Any]:
         refs,
         duration_seconds=int(arguments.get("duration_seconds") or 30),
         interval_ms=int(arguments.get("interval_ms") or 500),
+        sampling_mode=str(arguments.get("sampling_mode") or "auto"),
     )
 
 
