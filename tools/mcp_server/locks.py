@@ -7,6 +7,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,12 +31,49 @@ PROJECT_SCOPED_TOOLS = {
 CRITICAL_TOOLS = TARGET_SCOPED_TOOLS | PROJECT_SCOPED_TOOLS
 
 
+BUILD_QUEUE_LOCK_KEY = "global:as_build"
+DEFAULT_BUILD_QUEUE_TIMEOUT_SECONDS = 120.0
+
+
 class LockConflict(RuntimeError):
     def __init__(self, key: str, path: Path, holder: dict[str, Any] | None = None):
         super().__init__(f"Resource is already locked: {key}")
         self.key = key
         self.path = path
         self.holder = holder or {}
+
+
+class BuildQueueTimeout(LockConflict):
+    def __init__(
+        self,
+        key: str,
+        path: Path,
+        holder: dict[str, Any] | None = None,
+        *,
+        waited_seconds: float = 0.0,
+        timeout_seconds: float = DEFAULT_BUILD_QUEUE_TIMEOUT_SECONDS,
+    ):
+        RuntimeError.__init__(
+            self,
+            f"Timed out after {waited_seconds:.1f}s waiting for global Automation Studio build queue lock ({key}).",
+        )
+        self.key = key
+        self.path = path
+        self.holder = holder or {}
+        self.waited_seconds = waited_seconds
+        self.timeout_seconds = timeout_seconds
+
+
+def load_build_queue_timeout_seconds(defaults_path: Path | None = None) -> float:
+    path = defaults_path or (REPO_ROOT / "config" / "defaults" / "base.json")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        value = (payload.get("build") or {}).get("queue_timeout_seconds")
+        if isinstance(value, (int, float)) and value >= 0:
+            return float(value)
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
+    return DEFAULT_BUILD_QUEUE_TIMEOUT_SECONDS
 
 
 @dataclass
@@ -140,6 +178,10 @@ def lock_keys_for_tool(tool: str, arguments: dict[str, Any]) -> list[str]:
     keys = []
     if tool == "plc_provision_arsim":
         keys.append("arsim:allocation")
+    if tool == "plc_build_project" or (
+        tool == "plc_add_project_library" and arguments.get("build_after_add", True) is not False
+    ):
+        keys.append(BUILD_QUEUE_LOCK_KEY)
     if tool in PROJECT_SCOPED_TOOLS:
         project = _repo_path(context["project_path"]).resolve()
         keys.append(f"project:{project}:{context['config']}")
@@ -276,11 +318,43 @@ def acquire_locks(
     *,
     directory: Path = LOCK_DIR,
     metadata: dict[str, Any] | None = None,
+    wait_timeout_seconds: float = 0.0,
+    poll_interval_seconds: float = 0.5,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> Iterator[list[FileLock]]:
+    ordered_keys = sorted(set(keys))
     locks: list[FileLock] = []
+    started = time.monotonic()
+    deadline = started + max(0.0, float(wait_timeout_seconds))
+    poll = max(0.01, float(poll_interval_seconds))
     try:
-        for key in sorted(set(keys)):
-            locks.append(acquire_lock(key, directory=directory, metadata=metadata))
+        while True:
+            acquired: list[FileLock] = []
+            try:
+                for key in ordered_keys:
+                    acquired.append(acquire_lock(key, directory=directory, metadata=metadata))
+                locks = acquired
+                break
+            except LockConflict as exc:
+                for item in reversed(acquired):
+                    item.release()
+                if is_cancelled is not None and is_cancelled():
+                    raise RuntimeError(
+                        f"OPERATION_CANCELLED: cancelled while waiting for lock {exc.key}"
+                    ) from exc
+                remaining = deadline - time.monotonic()
+                if wait_timeout_seconds <= 0.0 or remaining <= 0.0:
+                    waited = max(0.0, time.monotonic() - started)
+                    if wait_timeout_seconds > 0.0 and exc.key == BUILD_QUEUE_LOCK_KEY:
+                        raise BuildQueueTimeout(
+                            exc.key,
+                            exc.path,
+                            exc.holder,
+                            waited_seconds=waited,
+                            timeout_seconds=float(wait_timeout_seconds),
+                        ) from exc
+                    raise
+                time.sleep(min(poll, remaining))
         yield locks
     finally:
         for item in reversed(locks):

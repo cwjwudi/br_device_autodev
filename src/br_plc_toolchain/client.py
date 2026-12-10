@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from br_plc_toolchain.backends.pvi import VariableRef, parse_variable_ref
+from br_plc_toolchain.backends.pvi import PviSessionManager, VariableRef, parse_variable_ref
 from br_plc_toolchain.backends.pvi.models import Scope
 from br_plc_toolchain.config import load_project_config, resolve_toolchain
 from br_plc_toolchain.config.loader import REPO_ROOT
@@ -47,6 +47,7 @@ class PviClient:
         toolchains_path: str | Path | None = None,
         trace_root: str | Path | None = None,
         service: RuntimePviService | None = None,
+        isolate_process: bool = False,
     ) -> PviClient:
         """Create a PviClient bound to a project's br-auto-dev.json target and policy."""
         if environment:
@@ -73,13 +74,14 @@ class PviClient:
         pvi_dll_path = str(resolved_toolchain.pvi_dll_dir) if resolved_toolchain.pvi_dll_dir else None
 
         owns_service = service is None
-        svc = service or RuntimePviService()
+        svc = service or RuntimePviService(manager=PviSessionManager(isolate_process=isolate_process))
         try:
             svc.register_ephemeral_target(
                 ip=str(target_config["ip"]),
                 name=target_name,
                 declared_role=str(target_config["role"]),
                 pvi_dll_path=pvi_dll_path,
+                pvi_family=resolved_toolchain.pvi_family,
                 project_config=project,
             )
             trace_mgr = TraceManager(
@@ -111,19 +113,21 @@ class PviClient:
         toolchains_path: str | Path | None = None,
         trace_root: str | Path | None = None,
         service: RuntimePviService | None = None,
+        isolate_process: bool = False,
     ) -> PviClient:
         """Create a PviClient directly from an explicit target IP and declared role."""
         resolved_toolchain = resolve_toolchain(toolchain or None, registry_path=toolchains_path)
         pvi_dll_path = str(resolved_toolchain.pvi_dll_dir) if resolved_toolchain.pvi_dll_dir else None
 
         owns_service = service is None
-        svc = service or RuntimePviService()
+        svc = service or RuntimePviService(manager=PviSessionManager(isolate_process=isolate_process))
         try:
             registration = svc.register_ephemeral_target(
                 ip=str(ip),
                 name=name,
                 declared_role=declared_role,
                 pvi_dll_path=pvi_dll_path,
+                pvi_family=resolved_toolchain.pvi_family,
                 project_config=project_config,
             )
             target_name = str(registration["target"]["name"])

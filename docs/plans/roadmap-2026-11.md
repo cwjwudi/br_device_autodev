@@ -10,13 +10,13 @@
 
 本路线图针对当前工具链在 B&R Automation Studio（AS4 / AS6）自动开发与复杂设备调试（如 `ACOPOStrak` 多小车协同）中暴露出的能力空白与架构短板，拆分为 **Phase 0（基线收口）+ 4 个独立可交付阶段**：
 
-| 阶段 | 文档 | 核心目标 | 建议顺序 | 前置依赖 |
-| :--- | :--- | :--- | :---: | :--- |
-| **Phase 0** | 见本文第 2 节 | 统一 `.venv` 运行环境、清理隐藏工具清单与基线文档 | 0 | 无 |
-| **Phase 1** | [phase1-runtime-lifecycle-and-diagnostics-plan.md](phase1-runtime-lifecycle-and-diagnostics-plan.md) | ARsim 全生命周期（停/重启/清理）、PLC Warmstart/Coldstart、Logger 多模块聚合错误诊断、`br-auto-dev.json` 初始化与迁移 | 1 | Phase 0 |
-| **Phase 2** | [phase2-project-topology-and-variable-dx-plan.md](phase2-project-topology-and-variable-dx-plan.md) | AS 工程拓扑只读解析与静态校验、在线变量分页缓存、结构体叶子展开、MCP 受控批量写 | 2 | Phase 1（推荐） |
-| **Phase 3** | [phase3-architecture-multiprocess-and-python-migration-plan.md](phase3-architecture-multiprocess-and-python-migration-plan.md) | PVI Worker 子进程隔离（同会话共存 AS4/AS6）、全局构建排队锁（根治 9207）、高频采样性能基准与优化、`plc_toolchain.ps1` 逐步迁回 Python | 3 | Phase 1 & 2 |
-| **Phase 4** | [phase4-safety-regression-and-real-plc-plan.md](phase4-safety-regression-and-real-plc-plan.md) | ARsim 写策略语义收紧、`PviClient` 场景回归脚手架（`ScenarioRunner`）、测试台架/真机下载超时分级与真机验收 | 4 | Phase 1~3 |
+| 阶段 | 文档 | 核心目标 | 建议顺序 | 前置依赖 | 状态 |
+| :--- | :--- | :--- | :---: | :--- | :--- |
+| **Phase 0** | 见本文第 2 节 | 统一 `.venv` 运行环境、清理隐藏工具清单与基线文档 | 0 | 无 | ✅ 已完成 |
+| **Phase 1** | [phase1-runtime-lifecycle-and-diagnostics-plan.md](phase1-runtime-lifecycle-and-diagnostics-plan.md) | ARsim 全生命周期（停/重启/清理）、PLC Warmstart/Coldstart、Logger 多模块聚合错误诊断、`br-auto-dev.json` 初始化与迁移 | 1 | Phase 0 | ✅ 已验收（`0.16.0a1`，见 [phase1-verification-20261124.md](../verification/phase1-verification-20261124.md)） |
+| **Phase 2** | [phase2-project-topology-and-variable-dx-plan.md](phase2-project-topology-and-variable-dx-plan.md) | AS 工程拓扑只读解析与静态校验、在线变量分页缓存、结构体叶子展开、MCP 受控批量写 | 2 | Phase 1（推荐） | ✅ 已验收（`0.17.0a1`，见 [phase2-verification-20261126.md](../verification/phase2-verification-20261126.md)） |
+| **Phase 3** | [phase3-architecture-multiprocess-and-python-migration-plan.md](phase3-architecture-multiprocess-and-python-migration-plan.md) | PVI Worker 子进程隔离（同会话共存 AS4/AS6）、全局构建排队锁（根治 9207）、高频采样性能基准与优化、`plc_toolchain.ps1` 逐步迁回 Python | 3 | Phase 1 & 2 | ✅ 已验收（`0.18.0a1`，见 [phase3-verification-20261210.md](../verification/phase3-verification-20261210.md)） |
+| **Phase 4** | [phase4-safety-regression-and-real-plc-plan.md](phase4-safety-regression-and-real-plc-plan.md) | ARsim 写策略语义收紧、`PviClient` 场景回归脚手架（`ScenarioRunner`）、测试台架/真机下载超时分级与真机验收 | 4 | Phase 1~3 | ⏳ 待实施 |
 
 ---
 

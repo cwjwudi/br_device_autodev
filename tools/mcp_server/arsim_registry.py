@@ -259,9 +259,10 @@ def list_arsim_instances(
     project_path: str | None = None,
     target: str | None = None,
     run_id: str | None = None,
-    registry_path: Path = DEFAULT_REGISTRY_PATH,
+    registry_path: Path | None = None,
 ) -> dict[str, Any]:
-    records = load_instances(registry_path)
+    effective_registry = registry_path or DEFAULT_REGISTRY_PATH
+    records = load_instances(effective_registry)
     items: list[dict[str, Any]] = []
     for record in records:
         if not _matches_filters(record, project_path=project_path, target=target, run_id=run_id):

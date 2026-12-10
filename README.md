@@ -1,6 +1,6 @@
 # B&R PLC 自动开发工具链
 
-版本：**0.17.0a2（预发布基线）**。本项目提供 B&R Automation Studio 工程解析、构建与 RUC 打包、ARsim 生命周期与隔离部署、RUC 安全下载、实时 PVI 读写、20 ms / 128 变量异步 Trace、Logger 聚合诊断等能力。构建和下载分别调用 B&R 的 `BR.AS.Build.exe` 与 `PVITransfer.exe`。
+版本：**0.18.0a1（预发布基线）**。本项目提供 B&R Automation Studio 工程解析、构建与 RUC 打包、ARsim 生命周期与隔离部署、RUC 安全下载、实时 PVI 读写、20 ms / 128 变量异步 Trace、Logger 聚合诊断等能力。构建和下载分别调用 B&R 的 `BR.AS.Build.exe` 与 `PVITransfer.exe`。
 
 推荐采用 **「薄 CLI（`plc-cli.cmd`）+ 懒启动本地 Daemon + 项目级 Skill」** 按需调用形态：在 Antigravity、Codex、Cursor 中平时 **0 常驻 MCP 工具 Schema 开销**，触发 PLC 任务时按需加载项目级 Skill，首次调用自动拉起本地 `127.0.0.1` Token 鉴权 Daemon 复用 PVI 连接与 Trace/Download 状态；多步闭环编排使用公开 `PviClient` Python SDK；原有 stdio MCP Server 完整保留兼容。
 
@@ -9,7 +9,7 @@
 ## 环境与安装
 
 - Windows、PowerShell、Python 3.11 或更新版本。
-- 与工程主版本匹配的 Automation Studio 4 或 6，以及对应版本的 PVI、PVITransfer 和 PVI DLL（同一进程不可混用 PVI4 / PVI6，切换时执行 `plc-cli.cmd daemon restart` 或重启 MCP Server）。
+- 与工程主版本匹配的 Automation Studio 4 或 6，以及对应版本的 PVI、PVITransfer 和 PVI DLL（Daemon 与 MCP Server 默认通过 PVI 子进程隔离支持同会话共存 PVI4 / PVI6；独立脚本使用 `PviClient(..., isolate_process=True)` 也可同进程跨版本访问）。
 - 运行 CLI / Daemon / MCP Server 需保留完整工具链仓库。
 
 ```powershell
@@ -207,7 +207,7 @@ with PviClient.from_project(r"C:\path\to\project", target="arsim") as plc:
 <!-- BEGIN GENERATED MCP TOOL CATALOG -->
 当前 MCP 工具清单：
 
-MCP server version: `0.17.0a2`
+MCP server version: `0.18.0a1`
 
 | MCP Tool | Risk | Backend | Confirmation | Description |
 | --- | --- | --- | --- | --- |

@@ -45,6 +45,7 @@ _PVI_TRANSPORT_MARKERS = (
     "Pvi-Error 11021",
     "PVI_OPERATION_TIMEOUT",
     "PVI_CONNECTION_UNAVAILABLE",
+    "PVI_CONNECTION_LOST",
 )
 
 
@@ -85,6 +86,7 @@ class PviWorker:
         self._cpu: Any = None
         self._tasks: dict[str, Any] = {}
         self._variables: dict[tuple[str, str | None, str], Any] = {}
+        self._var_meta_cache: dict[tuple[str, str | None, str], tuple[str, Any, bool, bool]] = {}
         self._var_list_cache: dict[tuple[str, str | None], tuple[float, str, list[str]]] = {}
         self._var_list_cache_ttl_s: float = 30.0
         self._manager_connected = False
@@ -230,6 +232,7 @@ class PviWorker:
             self._cpu_connected = False
             self._tasks.clear()
             self._variables.clear()
+            self._var_meta_cache.clear()
             self._var_list_cache.clear()
             # pvipy drops its registered object list when PVI Manager
             # disconnects.  Reusing this hierarchy produces invalid LinkID
@@ -245,6 +248,7 @@ class PviWorker:
         self._cpu_connected = error == 0
         if error != 0:
             self._variables.clear()
+            self._var_meta_cache.clear()
             self._var_list_cache.clear()
 
     def _do_events(self) -> None:
@@ -639,12 +643,42 @@ class PviWorker:
             "writable": variable.writable,
         }
 
+    def _read_fast(self, ref: VariableRef) -> dict[str, Any]:
+        key = ref.key
+        variable = self._variables.get(key)
+        meta = self._var_meta_cache.get(key) if variable is not None else None
+        if variable is None or meta is None:
+            variable = self._get_variable(ref)
+            meta = (variable.name, variable.dataType, variable.readable, variable.writable)
+            self._var_meta_cache[key] = meta
+        pvi_path, data_type, readable, writable = meta
+        raw_value = variable.value
+        safe_value = (
+            raw_value
+            if isinstance(raw_value, (int, float, bool, str)) or raw_value is None
+            else json_safe(raw_value)
+        )
+        return {
+            "ok": True,
+            "target": self.target.name,
+            "scope": ref.scope,
+            "task": ref.task,
+            "name": ref.name,
+            "variable": ref.canonical,
+            "pvi_path": pvi_path,
+            "data_type": data_type,
+            "value": safe_value,
+            "readable": readable,
+            "writable": writable,
+        }
+
     def _read_many(self, refs: list[VariableRef]) -> dict[str, Any]:
         results: list[dict[str, Any]] = []
         for index, ref in enumerate(refs):
             try:
-                results.append(self._read(ref))
+                results.append(self._read_fast(ref))
             except Exception as exc:
+                self._var_meta_cache.pop(ref.key, None)
                 results.append({"ok": False, **self._ref_dict(ref), "error": str(exc)})
                 if is_pvi_transport_error(exc):
                     for remaining in refs[index + 1 :]:

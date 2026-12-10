@@ -1,8 +1,8 @@
 # Phase 3 修改计划：PVI 子进程隔离、全局构建排队、采样性能基准与去 PowerShell 重构
 
-状态：待实施。本文档仅描述拟议修改与验收标准，不代表相关能力已上线。  
+状态：已完成并验收（`0.18.0a1`，2026-12-10，见 [phase3-verification-20261210.md](../verification/phase3-verification-20261210.md)）。  
 前置依赖：完成 [Phase 1](phase1-runtime-lifecycle-and-diagnostics-plan.md) 与 [Phase 2](phase2-project-topology-and-variable-dx-plan.md)。  
-预计交付版本：`0.18.0a1`
+交付版本：`0.18.0a1`
 
 ---
 

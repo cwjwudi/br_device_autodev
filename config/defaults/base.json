@@ -1,5 +1,8 @@
 {
   "schema_version": 1,
+  "build": {
+    "queue_timeout_seconds": 120
+  },
   "download": {
     "timeout_seconds": 60
   },

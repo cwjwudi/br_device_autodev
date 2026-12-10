@@ -76,6 +76,7 @@ class RuntimePviService:
         name: str | None = None,
         declared_role: str | None = None,
         pvi_dll_path: str | None = None,
+        pvi_family: str | None = None,
         project_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if name:
@@ -88,8 +89,10 @@ class RuntimePviService:
             ip=target_data["ip"],
             role=target_data["role"],
             pvi_dll_path=pvi_dll_path,
+            pvi_family=pvi_family,
         )
         config["target"]["pvi_dll_path"] = pvi_dll_path
+        config["target"]["pvi_family"] = pvi_family
         with self._lock:
             self._configs[target.name] = config
             self._targets[target.name] = target

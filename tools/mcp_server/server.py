@@ -18,10 +18,13 @@ from audit import AUDIT_DIR as DEFAULT_AUDIT_DIR, write_audit_event
 import download
 import download_recovery
 from locks import (
+    BUILD_QUEUE_LOCK_KEY,
     CRITICAL_TOOLS,
     LOCK_DIR as DEFAULT_LOCK_DIR,
+    BuildQueueTimeout,
     LockConflict,
     acquire_locks,
+    load_build_queue_timeout_seconds,
     lock_keys_for_tool,
     resolve_scope_context,
 )
@@ -32,6 +35,7 @@ from toolchain import (
     cancel_operation,
     close_catalog_watcher,
     close_runtime_pvi_service,
+    is_operation_cancelled,
     reset_operation_id,
     set_operation_id,
     start_catalog_watcher,
@@ -385,19 +389,63 @@ def _handle_tools_call(params: dict[str, Any], operation_id: str | None = None) 
         (context, lock_keys, audit_paths) if tool_name == "plc_download_ruc" else None
     )
     try:
+        wait_timeout = (
+            load_build_queue_timeout_seconds()
+            if BUILD_QUEUE_LOCK_KEY in lock_keys
+            else 0.0
+        )
         with acquire_locks(
             lock_keys,
             directory=LOCK_DIR,
             metadata={
-                "tool": tool_name, "operation_id": operation_id,
+                "tool": tool_name,
+                "operation_id": operation_id,
+                "project_path": context.get("project_path"),
+                "config": context.get("config"),
                 **({"managed_download": True, "request_id": arguments["request_id"]} if tool_name == "plc_download_ruc" else {}),
             },
+            wait_timeout_seconds=wait_timeout,
+            is_cancelled=lambda: is_operation_cancelled(operation_id),
         ):
             holder = download_recovery.protected([key for key in lock_keys if key.startswith("target:")])
             if holder is not None:
                 raise download_recovery.DownloadProtected(holder["request_id"])
             result = tool(arguments)
         final_status = "succeeded" if result.get("ok") else "failed"
+    except BuildQueueTimeout as exc:
+        final_status = "blocked"
+        holder_meta = exc.holder.get("metadata") if isinstance(exc.holder, dict) else {}
+        created_epoch = exc.holder.get("created_epoch") if isinstance(exc.holder, dict) else None
+        elapsed_s = round(max(0.0, time.time() - float(created_epoch)), 2) if isinstance(created_epoch, (int, float)) else None
+        error_payload = {
+            "ok": False,
+            "tool": name,
+            "error": str(exc),
+            "error_code": "BUILD_QUEUE_TIMEOUT",
+            "retryable": True,
+            "stage": "lock",
+            "command": tool_name,
+            "details": {
+                "lock_keys": lock_keys,
+                "waited_seconds": round(exc.waited_seconds, 2),
+                "queue_timeout_seconds": exc.timeout_seconds,
+                "holder_pid": exc.holder.get("pid") if isinstance(exc.holder, dict) else None,
+                "holder_project_path": holder_meta.get("project_path") if isinstance(holder_meta, dict) else None,
+                "holder_config": holder_meta.get("config") if isinstance(holder_meta, dict) else None,
+                "holder_tool": holder_meta.get("tool") if isinstance(holder_meta, dict) else None,
+                "holder_elapsed_seconds": elapsed_s,
+            },
+            "remediation": [
+                "Another Automation Studio build is still running; wait for it to finish and retry.",
+                "Increase build.queue_timeout_seconds in config/defaults/base.json if large builds regularly exceed the queue budget.",
+            ],
+            "attempt_id": operation_id,
+            "lock_conflict": {
+                "key": exc.key,
+                "path": str(exc.path),
+                "holder": exc.holder,
+            },
+        }
     except LockConflict as exc:
         final_status = "blocked"
         error_payload = {

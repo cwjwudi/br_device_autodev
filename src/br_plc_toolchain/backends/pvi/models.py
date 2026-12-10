@@ -22,6 +22,7 @@ class PviTarget:
     request_timeout_s: float = 15.0
     event_poll_s: float = 0.02
     pvi_dll_path: str | None = None
+    pvi_family: str | None = None
 
     @property
     def key(self) -> str:

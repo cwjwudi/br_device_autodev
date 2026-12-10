@@ -181,7 +181,14 @@ class TraceManager:
 
     def _run(self, trace: _Trace) -> None:
         next_deadline = trace.started_monotonic
+        stream = None
+        bytes_written = 0
         try:
+            try:
+                bytes_written = trace.path.stat().st_size
+            except OSError:
+                bytes_written = 0
+            stream = trace.path.open("a", encoding="utf-8")
             while True:
                 if trace.stop_event.is_set():
                     with trace.lock:
@@ -237,7 +244,11 @@ class TraceManager:
                     "values": row_values,
                     "errors": errors,
                 }
-                if not self._append(trace, sample_payload):
+                line = json.dumps(sample_payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+                stream.write(line)
+                stream.flush()
+                bytes_written += len(line.encode("utf-8"))
+                if bytes_written > MAX_FILE_BYTES:
                     with trace.lock:
                         trace.state = "expired"
                         trace.error_code = "TRACE_FILE_LIMIT"
@@ -277,9 +288,20 @@ class TraceManager:
                     "ended_at": trace.end_at.isoformat(),
                 }
             try:
-                self._append(trace, footer)
+                footer_line = json.dumps(footer, ensure_ascii=False, separators=(",", ":")) + "\n"
+                if stream is not None and not stream.closed:
+                    stream.write(footer_line)
+                    stream.flush()
+                else:
+                    self._append(trace, footer)
             except OSError:
                 pass
+            finally:
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
     @staticmethod
     def _summary(trace: _Trace) -> dict[str, Any]:
@@ -296,6 +318,8 @@ class TraceManager:
                 "target": trace.target,
                 "variables": trace.variable_names,
                 "requested_interval_ms": trace.interval_ms,
+                "estimated_min_interval_ms": max(MIN_INTERVAL_MS, int(round(len(trace.refs) * 15.5))),
+                "sampling_mode": "polling_fast",
                 "duration_seconds": trace.duration_seconds,
                 "sample_count": trace.sample_count,
                 "dropped_samples": trace.dropped_samples,

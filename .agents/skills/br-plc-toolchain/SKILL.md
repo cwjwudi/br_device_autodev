@@ -11,7 +11,7 @@ description: Build, deploy, inspect, trace, and verify B&R Automation Studio PLC
   - Inside the toolchain repo: `.\plc-cli.cmd <subcommand> ... --json`
   - Inside a downstream business project (installed via `install-skill`): `.\.agents\skills\br-plc-toolchain\scripts\plc-cli.cmd <subcommand> ... --json` (or see `references/local-toolchain.md` / `BR_PLC_TOOLCHAIN_ROOT`).
 - Always pass `--json` for structured output and inspect exit codes (`0` OK, `1` runtime/toolchain error, `2` validation/config error, `3` policy/confirmation denied, `4` lock/rate-limit/busy conflict, `5` timeout/PVI unavailable, `6` daemon error).
-- **Lazy Local Daemon**: CLI commands automatically start a local `127.0.0.1` token-authenticated daemon that reuses PVI connections and active Trace/Download state per `(project_root, target)`, auto-exits after 15 minutes idle, and auto-restarts on code updates. Manage with `daemon status | restart | stop`, or pass `--no-daemon` for one-off direct diagnostics / CI.
+- **Lazy Local Daemon**: CLI commands automatically start a local `127.0.0.1` token-authenticated daemon that reuses subprocess-isolated PVI workers (AS4/PVI4 and AS6/PVI6 coexist in one daemon without restarts) and active Trace/Download state per `(project_root, target)`, auto-exits after 15 minutes idle, and auto-restarts on code updates. Manage with `daemon status | restart | stop`, or pass `--no-daemon` for one-off direct diagnostics / CI.
 
 ## 2. Standard Project & Deployment Workflow
 
@@ -23,7 +23,7 @@ description: Build, deploy, inspect, trace, and verify B&R Automation Studio PLC
    - Validate environment & local tools:
      `plc-cli validate -p <project_dir> -t arsim --json` and `plc-cli doctor -p <project_dir> -t arsim --json`
 2. **Build & Package**:
-   - `plc-cli build -p <project_dir> -t arsim --ruc --json`
+   - `plc-cli build -p <project_dir> -t arsim --ruc --json` (runs in pure Python; cross-project concurrent builds automatically queue via `global:as_build` to prevent AS `9207` collisions, returning retryable `BUILD_QUEUE_TIMEOUT` if the queue budget expires).
 3. **ARsim Provisioning vs Start, or RUC Download**:
    | Command | When to use | Key flags |
    |---|---|---|
@@ -41,7 +41,7 @@ description: Build, deploy, inspect, trace, and verify B&R Automation Studio PLC
 ## 3. Interface Selection
 
 1. **Interactive single/batch queries, writes, logs, build, deploy**: Use `plc-cli ... --json` (`runtime read`, `runtime read-batch` up to 128 vars, `runtime write`, `runtime write-batch` up to 20 vars, `runtime info --expand`, `runtime vars`).
-2. **Short asynchronous tracing (down to 20 ms, up to 128 vars)**: Use `plc-cli trace start` -> trigger via write -> `trace status` -> `trace stop` / `trace read` (state persists in the local daemon across commands).
+2. **Short asynchronous tracing (down to 20 ms, up to 128 vars)**: Use `plc-cli trace start` -> trigger via write -> `trace status` -> `trace stop` / `trace read` (state persists in the local daemon across commands; inspect `estimated_min_interval_ms`—synchronous PVI reads average ~15.5 ms/var on ARsim).
 3. **Multi-step closed-loop orchestration & automated regression**: Write a standalone Python script using the public SDK (`from br_plc_toolchain import PviClient`) run with the toolchain `.venv/Scripts/python.exe`.
 
 ## 4. Non-Negotiable Safety & Isolation Rules
