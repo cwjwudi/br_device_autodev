@@ -506,7 +506,7 @@ def _build_parser() -> _FriendlyArgumentParser:
     p_tr_start = sub_tr.add_parser("start", help="Start an asynchronous read-only PVI trace.", parents=[global_parent, runtime_parent])
     p_tr_start.add_argument("variables", nargs="+", help="Up to 128 variable specs.")
     p_tr_start.add_argument("--duration", dest="duration_seconds", type=int, default=None, help="Duration in seconds (1..600).")
-    p_tr_start.add_argument("--interval-ms", type=int, default=None, help="Sampling interval in ms (>=20).")
+    p_tr_start.add_argument("--interval-ms", type=int, default=None, help="Sampling interval in ms (>=5).")
     p_tr_start.add_argument(
         "--sampling-mode",
         choices=("auto", "cyclic_push", "async_batch", "polling_fast"),

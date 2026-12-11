@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Callable, Mapping
 
-from .c_batch import PviBatchTransportError, drain_pvi_events, get_batch_read_mode, read_many_async
+from .c_batch import PviBatchTransportError, _Win32Event, drain_pvi_events, get_batch_read_mode, read_many_async
 from .cyclic_trace import CyclicSubscription
 from .models import PviTarget, Scope, VariableRef
 from .values import coerce_write_value, json_safe, values_equal
@@ -92,6 +92,7 @@ class PviWorker:
         self._var_list_cache: dict[tuple[str, str | None], tuple[float, str, list[str]]] = {}
         self._var_list_cache_ttl_s: float = 30.0
         self._cyclic_traces: dict[str, CyclicSubscription] = {}
+        self._batch_event: _Win32Event | None = None
         self._manager_connected = False
         self._cpu_connected = False
         self._last_cpu_error: int | None = None
@@ -792,6 +793,10 @@ class PviWorker:
                     ) from exc
 
         if ready_items:
+            if self._batch_event is None and os.name == "nt":
+                ev = _Win32Event()
+                if ev.valid:
+                    self._batch_event = ev
             try:
                 batch_entries = read_many_async(
                     h_pvi=self._connection._hPvi,
@@ -799,6 +804,7 @@ class PviWorker:
                     items=ready_items,
                     target_name=self.target.name,
                     timeout_s=min(float(self.target.request_timeout_s), 15.0),
+                    wait_event=self._batch_event,
                 )
             except PviBatchTransportError as exc:
                 for ref, _var, _meta in ready_items:
@@ -1183,5 +1189,8 @@ class PviWorker:
             except Exception:
                 pass
         self._cpu = self._device = self._line = self._connection = None
+        if self._batch_event is not None:
+            self._batch_event.close()
+            self._batch_event = None
         gc.collect()
 

@@ -77,12 +77,12 @@ def test_trace_stop_is_idempotent_and_duplicate_target_is_rejected(tmp_path) -> 
 
 
 def test_trace_parameter_limits_are_enforced(tmp_path) -> None:
-    assert MIN_INTERVAL_MS == 20
+    assert MIN_INTERVAL_MS == 5
     assert MAX_VARIABLES == 128
     assert MAX_SAMPLES == 30_000
     manager = TraceManager(FakeTraceService(), root=tmp_path)
-    with pytest.raises(PviTraceError, match="at least 20"):
-        manager.start("arsim", [VariableRef(name="Cycle", scope="global")], interval_ms=19)
+    with pytest.raises(PviTraceError, match="at least 5"):
+        manager.start("arsim", [VariableRef(name="Cycle", scope="global")], interval_ms=4)
     with pytest.raises(PviTraceError, match="at most 128"):
         manager.start(
             "arsim",

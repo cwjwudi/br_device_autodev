@@ -24,7 +24,7 @@ VALID_SAMPLING_MODES = ("auto", "cyclic_push", "async_batch", "polling_fast")
 DEFAULT_DURATION_SECONDS = 30
 MAX_DURATION_SECONDS = 600
 DEFAULT_INTERVAL_MS = 500
-MIN_INTERVAL_MS = 20
+MIN_INTERVAL_MS = 5
 MAX_VARIABLES = 128
 MAX_SAMPLES = 30_000
 MAX_FILE_BYTES = 50 * 1024 * 1024
@@ -419,8 +419,19 @@ class TraceManager:
                             break
                     wait_s = next_deadline - now
                     if wait_s > 0:
-                        trace.stop_event.wait(wait_s)
-                        continue
+                        if trace.interval_ms <= 10 and time.monotonic is _REAL_MONOTONIC:
+                            # Sleep for the coarse portion and spin the final <=1.5 ms
+                            # so 5-10 ms traces avoid OS scheduler overshoot.
+                            if wait_s > 0.002:
+                                trace.stop_event.wait(wait_s - 0.0015)
+                                continue
+                            while _now() < next_deadline and not trace.stop_event.is_set():
+                                pass
+                            if trace.stop_event.is_set():
+                                continue
+                        else:
+                            trace.stop_event.wait(wait_s)
+                            continue
 
                     sample_started = _now()
                     row_values, errors, critical, event_updates = self._collect_sample(

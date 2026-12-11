@@ -11,6 +11,7 @@ from br_plc_toolchain.backends.pvi import PviSessionManager, VariableRef, parse_
 from br_plc_toolchain.backends.pvi.models import Scope
 from br_plc_toolchain.config import load_project_config, resolve_toolchain
 from br_plc_toolchain.config.loader import REPO_ROOT
+from br_plc_toolchain.services.pvi_ring_buffer import RingBufferCollector, RingBufferSpec
 from br_plc_toolchain.services.pvi_trace import TraceManager
 from br_plc_toolchain.services.runtime_pvi import MAX_READ_BATCH, RuntimePviService
 
@@ -413,7 +414,7 @@ class PviClient:
         interval_ms: int = 100,
         sampling_mode: str = "auto",
     ) -> dict[str, Any]:
-        """Start a background read-only PVI trace for up to 128 variables at >=20 ms."""
+        """Start a background read-only PVI trace for up to 128 variables at >=5 ms."""
         self._ensure_open()
         refs = self._to_refs(variables)
         return self.trace_manager.start(
@@ -422,6 +423,32 @@ class PviClient:
             duration_seconds=duration_seconds,
             interval_ms=interval_ms,
             sampling_mode=sampling_mode,
+        )
+
+    def collect_ring_buffer(
+        self,
+        spec: RingBufferSpec,
+        *,
+        duration_seconds: float = 5.0,
+        poll_interval_ms: int = 50,
+        include_history: bool = False,
+        verify_torn_read: bool = True,
+        output_path: Path | None = None,
+    ) -> dict[str, Any]:
+        """Block-read a deterministic PLC-side ring buffer and export JSONL samples."""
+        self._ensure_open()
+        collector = RingBufferCollector(
+            self.service,
+            spec,
+            root=self.trace_manager.root,
+        )
+        return collector.collect(
+            self.target_name,
+            duration_seconds=duration_seconds,
+            poll_interval_ms=poll_interval_ms,
+            include_history=include_history,
+            verify_torn_read=verify_torn_read,
+            output_path=output_path,
         )
 
     def trace_status(self, trace_id: str) -> dict[str, Any]:

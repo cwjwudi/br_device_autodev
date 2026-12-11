@@ -240,7 +240,7 @@ def test_newly_enabled_runtime_tools_are_visible_and_enforce_128_20ms_contract(t
     assert by_name["plc_read_pvi_batch"]["inputSchema"]["properties"]["variables"]["maxItems"] == 128
     trace_props = by_name["plc_start_pvi_trace"]["inputSchema"]["properties"]
     assert trace_props["variables"]["maxItems"] == 128
-    assert trace_props["interval_ms"]["minimum"] == 20
+    assert trace_props["interval_ms"]["minimum"] == 5
     assert by_name["plc_read_pvi_trace"]["inputSchema"]["properties"]["max_samples"]["maximum"] == 30000
 
     fake = FakeRuntimeService()
@@ -263,7 +263,7 @@ def test_newly_enabled_runtime_tools_are_visible_and_enforce_128_20ms_contract(t
 
         trace_too_fast = call(
             "plc_start_pvi_trace",
-            {"target": "plc", "variables": ["Main:v0"], "interval_ms": 19},
+            {"target": "plc", "variables": ["Main:v0"], "interval_ms": 4},
         )
         assert trace_too_fast["isError"] is True
 

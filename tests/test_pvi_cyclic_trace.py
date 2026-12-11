@@ -149,7 +149,7 @@ def test_trace_manager_sampling_mode_selection_and_cleanup(tmp_path: Path, monke
     started = mgr.start("arsim", four_refs, duration_seconds=1, interval_ms=20, sampling_mode="auto")
     assert started["sampling_mode"] == "cyclic_push"
     assert started["requested_sampling_mode"] == "auto"
-    assert started["estimated_min_interval_ms"] == 20
+    assert started["estimated_min_interval_ms"] == 5
     time.sleep(0.08)
     stopped = mgr.stop(started["trace_id"])
     assert stopped["state"] in {"stopped", "completed"}

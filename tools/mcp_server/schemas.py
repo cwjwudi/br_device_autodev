@@ -912,7 +912,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "plc_start_pvi_trace",
-        "description": "Start a read-only asynchronous Runtime PVI trace for up to 128 explicitly named variables (minimum 20 ms interval). Data is retained locally and queried by trace id.",
+        "description": "Start a read-only asynchronous Runtime PVI trace for up to 128 explicitly named variables (minimum 5 ms interval). Data is retained locally and queried by trace id.",
         "inputSchema": runtime_schema(
             {
                 "variables": {
@@ -922,7 +922,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "items": {"type": "string", "minLength": 1},
                 },
                 "duration_seconds": {"type": "integer", "minimum": 1, "maximum": 600, "default": 30},
-                "interval_ms": {"type": "integer", "minimum": 20, "default": 500},
+                "interval_ms": {"type": "integer", "minimum": 5, "default": 500},
                 "sampling_mode": {
                     "type": "string",
                     "enum": ["auto", "cyclic_push", "async_batch", "polling_fast"],

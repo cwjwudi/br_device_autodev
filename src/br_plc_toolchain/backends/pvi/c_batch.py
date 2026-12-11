@@ -28,6 +28,63 @@ _TAG_LOCK = threading.Lock()
 _TAG_COUNTER = 0x100000
 
 
+class _Win32Event:
+    """Thin RAII wrapper around a Windows auto-reset Event handle for PVI wakeups."""
+
+    def __init__(self) -> None:
+        self.handle: Any = None
+        self._kernel32: Any = None
+        if os.name == "nt":
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateEventW.argtypes = [
+                wintypes.LPVOID,
+                wintypes.BOOL,
+                wintypes.BOOL,
+                wintypes.LPCWSTR,
+            ]
+            k32.CreateEventW.restype = wintypes.HANDLE
+            k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            k32.WaitForSingleObject.restype = wintypes.DWORD
+            k32.SetEvent.argtypes = [wintypes.HANDLE]
+            k32.SetEvent.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            h = k32.CreateEventW(None, False, False, None)
+            if h:
+                self._kernel32 = k32
+                self.handle = h
+
+    @property
+    def valid(self) -> bool:
+        return bool(self.handle)
+
+    def set(self) -> None:
+        if self.handle and self._kernel32 is not None:
+            self._kernel32.SetEvent(self.handle)
+
+    def wait(self, timeout_ms: int) -> bool:
+        """Wait up to ``timeout_ms``; return True if signaled (WAIT_OBJECT_0)."""
+        if not self.handle or self._kernel32 is None:
+            return False
+        rc = int(self._kernel32.WaitForSingleObject(self.handle, max(0, int(timeout_ms))))
+        return rc == 0
+
+    def close(self) -> None:
+        h = self.handle
+        if h and self._kernel32 is not None:
+            self.handle = None
+            try:
+                self._kernel32.CloseHandle(h)
+            except Exception:
+                pass
+
+    def __enter__(self) -> "_Win32Event":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
 def _next_request_tag() -> int:
     global _TAG_COUNTER
     with _TAG_LOCK:
@@ -289,6 +346,8 @@ def read_many_async(
     target_name: str,
     timeout_s: float = 5.0,
     poll_sleep_s: float = 0.0005,
+    use_kernel_event: bool = True,
+    wait_event: Any = None,
     c_api: PviCApi | None = None,
 ) -> list[dict[str, Any]]:
     """Concurrently read multiple linked PVI variables in one round-trip wave.
@@ -308,7 +367,15 @@ def read_many_async(
     timeout_s:
         Maximum total time to wait for all pending responses before cancelling.
     poll_sleep_s:
-        Short sleep between empty ``PviXGetNextResponse`` polls.
+        Fallback sleep between empty ``PviXGetNextResponse`` polls when kernel
+        event notification is unavailable.
+    use_kernel_event:
+        When True on Windows with live PVI C-API, pass a Win32 auto-reset
+        ``hEvent`` to ``PviXGetNextResponse`` and block on
+        ``WaitForSingleObject`` instead of sleeping on the 15.625 ms tick.
+    wait_event:
+        Optional injectable event object (with ``.handle`` and ``.wait(ms)``)
+        for unit testing kernel-event wakeup behavior.
     c_api:
         Optional injected ``PviCApi`` for unit testing / fault injection.
     """
@@ -348,91 +415,110 @@ def read_many_async(
             results[idx] = _make_error_entry(ref, f"Pvi-Error {rc}: PviXReadRequest failed for {ref.canonical}")
 
     # Phase 2: drain responses until all tags complete or timeout expires.
-    deadline = time.monotonic() + max(0.05, float(timeout_s))
+    deadline = time.perf_counter() + max(0.05, float(timeout_s))
     w_param = ctypes.c_uint64(0)
     l_param = ctypes.c_int64(0)
     h_msg = ctypes.c_void_p(0)
     data_len = wintypes.DWORD(0)
 
-    while pending:
-        drained_any = False
+    owns_event = False
+    active_event = wait_event
+    if active_event is None and use_kernel_event and c_api is None and os.name == "nt":
+        ev = _Win32Event()
+        if ev.valid:
+            active_event = ev
+            owns_event = True
+
+    event_handle = getattr(active_event, "handle", None) if active_event is not None else None
+
+    try:
         while pending:
-            w_param.value = 0
-            l_param.value = 0
-            h_msg.value = 0
-            api.PviXGetNextResponse(h_pvi, byref(w_param), byref(l_param), byref(h_msg), None)
-            if not w_param.value:
+            drained_any = False
+            while pending:
+                w_param.value = 0
+                l_param.value = 0
+                h_msg.value = 0
+                api.PviXGetNextResponse(h_pvi, byref(w_param), byref(l_param), byref(h_msg), event_handle)
+                if not w_param.value:
+                    break
+                drained_any = True
+                data_len.value = 0
+                response_info = api.T_RESPONSE_INFO()
+                api.PviXGetResponseInfo(
+                    h_pvi,
+                    w_param,
+                    None,
+                    byref(data_len),
+                    byref(response_info),
+                    sizeof(response_info),
+                )
+                tag = int(l_param.value)
+                if int(response_info.nType) == api.POBJ_ACC_DATA and tag in pending:
+                    idx, ref, variable, meta = pending.pop(tag)
+                    err_code = int(response_info.ErrCode)
+                    if err_code != 0:
+                        api.PviXReadResponse(h_pvi, w_param, None, 0)
+                        if err_code in TRANSPORT_ERROR_CODES:
+                            _cancel_pending(h_pvi, pending, api)
+                            raise PviBatchTransportError(
+                                f"Pvi-Error {err_code}: async batch read failed for {ref.canonical}",
+                                error_code=err_code,
+                            )
+                        results[idx] = _make_error_entry(
+                            ref, f"Pvi-Error {err_code}: failed to read {ref.canonical}"
+                        )
+                        continue
+
+                    try:
+                        expected_size = int(variable._type_description.get_buffer_size())
+                    except Exception as exc:
+                        api.PviXReadResponse(h_pvi, w_param, None, 0)
+                        results[idx] = _make_error_entry(ref, f"Failed to resolve buffer size: {exc}")
+                        continue
+
+                    buf_size = max(expected_size, int(data_len.value), 1)
+                    buf = create_string_buffer(buf_size)
+                    rc = int(api.PviXReadResponse(h_pvi, w_param, byref(buf), sizeof(buf)))
+                    if rc != 0:
+                        if rc in TRANSPORT_ERROR_CODES:
+                            _cancel_pending(h_pvi, pending, api)
+                            raise PviBatchTransportError(
+                                f"Pvi-Error {rc}: PviXReadResponse transport error for {ref.canonical}",
+                                error_code=rc,
+                            )
+                        results[idx] = _make_error_entry(
+                            ref, f"Pvi-Error {rc}: PviXReadResponse failed for {ref.canonical}"
+                        )
+                        continue
+
+                    try:
+                        raw_value = variable._readValueFromBuffer(bytes(buf)[:expected_size])
+                        variable._value = raw_value
+                        results[idx] = _make_ok_entry(target_name, ref, meta, raw_value)
+                    except Exception as exc:
+                        results[idx] = _make_error_entry(ref, f"Failed to decode PVI value: {exc}")
+                else:
+                    dispatch_pvi_event(connection, h_pvi, api, w_param, response_info, int(data_len.value))
+
+            if not pending:
                 break
-            drained_any = True
-            data_len.value = 0
-            response_info = api.T_RESPONSE_INFO()
-            api.PviXGetResponseInfo(
-                h_pvi,
-                w_param,
-                None,
-                byref(data_len),
-                byref(response_info),
-                sizeof(response_info),
-            )
-            tag = int(l_param.value)
-            if int(response_info.nType) == api.POBJ_ACC_DATA and tag in pending:
-                idx, ref, variable, meta = pending.pop(tag)
-                err_code = int(response_info.ErrCode)
-                if err_code != 0:
-                    api.PviXReadResponse(h_pvi, w_param, None, 0)
-                    if err_code in TRANSPORT_ERROR_CODES:
-                        _cancel_pending(h_pvi, pending, api)
-                        raise PviBatchTransportError(
-                            f"Pvi-Error {err_code}: async batch read failed for {ref.canonical}",
-                            error_code=err_code,
-                        )
-                    results[idx] = _make_error_entry(
-                        ref, f"Pvi-Error {err_code}: failed to read {ref.canonical}"
-                    )
-                    continue
-
-                try:
-                    expected_size = int(variable._type_description.get_buffer_size())
-                except Exception as exc:
-                    api.PviXReadResponse(h_pvi, w_param, None, 0)
-                    results[idx] = _make_error_entry(ref, f"Failed to resolve buffer size: {exc}")
-                    continue
-
-                buf_size = max(expected_size, int(data_len.value), 1)
-                buf = create_string_buffer(buf_size)
-                rc = int(api.PviXReadResponse(h_pvi, w_param, byref(buf), sizeof(buf)))
-                if rc != 0:
-                    if rc in TRANSPORT_ERROR_CODES:
-                        _cancel_pending(h_pvi, pending, api)
-                        raise PviBatchTransportError(
-                            f"Pvi-Error {rc}: PviXReadResponse transport error for {ref.canonical}",
-                            error_code=rc,
-                        )
-                    results[idx] = _make_error_entry(
-                        ref, f"Pvi-Error {rc}: PviXReadResponse failed for {ref.canonical}"
-                    )
-                    continue
-
-                try:
-                    raw_value = variable._readValueFromBuffer(bytes(buf)[:expected_size])
-                    variable._value = raw_value
-                    results[idx] = _make_ok_entry(target_name, ref, meta, raw_value)
-                except Exception as exc:
-                    results[idx] = _make_error_entry(ref, f"Failed to decode PVI value: {exc}")
-            else:
-                dispatch_pvi_event(connection, h_pvi, api, w_param, response_info, int(data_len.value))
-
-        if not pending:
-            break
-        if time.monotonic() >= deadline:
-            remaining_count = len(pending)
-            _cancel_pending(h_pvi, pending, api)
-            raise PviBatchTransportError(
-                f"PVI_OPERATION_TIMEOUT: async batch read timed out after {timeout_s:.2f}s "
-                f"with {remaining_count} pending response(s)"
-            )
-        if not drained_any and poll_sleep_s > 0:
-            time.sleep(poll_sleep_s)
+            remaining_s = deadline - time.perf_counter()
+            if remaining_s <= 0:
+                remaining_count = len(pending)
+                _cancel_pending(h_pvi, pending, api)
+                raise PviBatchTransportError(
+                    f"PVI_OPERATION_TIMEOUT: async batch read timed out after {timeout_s:.2f}s "
+                    f"with {remaining_count} pending response(s)"
+                )
+            if not drained_any:
+                if active_event is not None:
+                    wait_ms = max(1, min(50, int(remaining_s * 1000)))
+                    active_event.wait(wait_ms)
+                elif poll_sleep_s > 0:
+                    time.sleep(poll_sleep_s)
+    finally:
+        if owns_event and active_event is not None:
+            active_event.close()
 
     return [
         entry if entry is not None else _make_error_entry(items[i][0], "Missing PVI batch read response")
