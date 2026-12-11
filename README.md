@@ -207,7 +207,7 @@ with PviClient.from_project(r"C:\path\to\project", target="arsim") as plc:
 <!-- BEGIN GENERATED MCP TOOL CATALOG -->
 当前 MCP 工具清单：
 
-MCP server version: `0.21.0a1`
+MCP server version: `0.21.0a2`
 
 | MCP Tool | Risk | Backend | Confirmation | Description |
 | --- | --- | --- | --- | --- |

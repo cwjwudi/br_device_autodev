@@ -1,0 +1,17 @@
+(*
+ * Official B&R CoTrace CLI Agent - Variable Declarations (Phase 5-D)
+ * Place gCoTraceAgent in Global.var (or expose as task variable) so host plc-cli cotrace can control it.
+ *)
+
+VAR
+	fbCreate : CoTraceConfigCreate;
+	fbSetTiming : CoTraceConfigSetTiming;
+	fbOptParam : CoTraceConfigOptionalParameter;
+	fbAddDp : CoTraceConfigAddDataPoint;
+	fbAddTrig : CoTraceConfigAddStartTriggerExt;
+	fbRecorder : CoTraceRecorder;
+	fbSaveCsv : CoTraceDataSaveCsv;
+	dpIdx : USINT;
+	optPhase : USINT;
+	waitCycles : USINT;
+END_VAR

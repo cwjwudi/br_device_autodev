@@ -21,6 +21,7 @@ from .exit_codes import (
     EXIT_DAEMON,
     EXIT_ERROR,
     EXIT_OK,
+    EXIT_POLICY,
     EXIT_VALIDATION,
     exit_code_for_payload,
 )
@@ -531,6 +532,45 @@ def _build_parser() -> _FriendlyArgumentParser:
     p_tr_stop.add_argument("--trace-id", required=True)
     p_tr_stop.set_defaults(handler="tool", tool_name="plc_stop_pvi_trace")
 
+    # --- cotrace (official B&R CoTrace library CLI controller) ---
+    p_ct = sub.add_parser("cotrace", help="Control official B&R CoTrace via PLC CoTraceAgent and parse exported CSV.", parents=[global_parent])
+    sub_ct = p_ct.add_subparsers(dest="cotrace_action", required=True)
+
+    p_ct_status = sub_ct.add_parser("status", help="Read gCoTraceAgent.Status from target (read-only).", parents=[global_parent, runtime_parent])
+    p_ct_status.add_argument("--agent-var", default="gCoTraceAgent", help="Root PLC agent struct variable name.")
+    p_ct_status.set_defaults(handler="cotrace_status")
+
+    p_ct_run = sub_ct.add_parser("run", help="Configure, trigger, wait for official CoTrace recording, and optionally fetch CSV.", parents=[global_parent, runtime_parent])
+    p_ct_run.add_argument("data_points", nargs="+", help="1..16 CoTrace datapoint names (e.g. gVar, Task:var, *ACP:IF3.ST2_Axis1:355).")
+    p_ct_run.add_argument("--agent-var", default="gCoTraceAgent", help="Root PLC agent struct variable name.")
+    p_ct_run.add_argument("--duration", dest="duration_seconds", type=float, default=1.0, help="TotalRecordingTime in seconds.")
+    p_ct_run.add_argument("--sample-time", dest="sample_time_seconds", type=float, default=0.0, help="PlcSampleTime in seconds (0=every task cycle).")
+    p_ct_run.add_argument("--task-class", dest="pv_task_class", type=int, default=1, help="PV task class (1..8).")
+    p_ct_run.add_argument("--trigger-offset", dest="trigger_offset_seconds", type=float, default=0.0, help="TriggerOffsetTime in seconds (negative=pre-trigger).")
+    p_ct_run.add_argument("--trigger-dp", dest="trigger_data_point", default=None, help="Optional trigger datapoint name.")
+    p_ct_run.add_argument("--trigger-condition", default=None, help="Trigger condition (in_window, goes_above_window, above_threshold, etc.).")
+    p_ct_run.add_argument("--trigger-threshold", type=float, default=0.0, help="Trigger threshold.")
+    p_ct_run.add_argument("--trigger-window", type=float, default=0.0, help="Trigger window.")
+    p_ct_run.add_argument("--file-device", default="USER", help="PLC FileDevice for CoTraceDataSaveCsv.")
+    p_ct_run.add_argument("--file-name", default="", help="Base CSV filename on PLC.")
+    p_ct_run.add_argument("--local-user-dir", default=None, help="Local ARsim USER directory to copy CSV from.")
+    p_ct_run.add_argument("--ftp-host", default=None, help="Optional PLC FTP host to pull CSV from.")
+    p_ct_run.add_argument("--ftp-port", type=int, default=21, help="FTP port (default 21).")
+    p_ct_run.add_argument("--ftp-user", default="anonymous", help="FTP username.")
+    p_ct_run.add_argument("--ftp-password", default="", help="FTP password.")
+    p_ct_run.add_argument("--ftp-dir", default="", help="Remote FTP directory.")
+    p_ct_run.add_argument("--dest-dir", default=None, help="Local destination directory for fetched CSV/JSONL.")
+    p_ct_run.add_argument("--timeout", dest="timeout_seconds", type=float, default=None, help="Overall wait timeout in seconds.")
+    p_ct_run.add_argument("--execute", action="store_true", help="Confirm writing gCoTraceAgent configuration & starting recording.")
+    p_ct_run.set_defaults(handler="cotrace_run")
+
+    p_ct_parse = sub_ct.add_parser("parse", help="Parse an official CoTraceDataSaveCsv CSV file into stats and optional JSONL.", parents=[global_parent])
+    p_ct_parse.add_argument("csv_path", help="Path to CoTrace CSV file.")
+    p_ct_parse.add_argument("--jsonl-out", default=None, help="Optional JSONL output path.")
+    p_ct_parse.add_argument("--separator", default=None, help="Optional CSV column separator override.")
+    p_ct_parse.add_argument("--decimal-mark", default=".", help="Decimal mark ('.' or ',').")
+    p_ct_parse.set_defaults(handler="cotrace_parse")
+
     # --- logger ---
     p_log = sub.add_parser("logger", help="PLC/AR Logger inspection (Safety modules blocked).", parents=[global_parent])
     sub_log = p_log.add_subparsers(dest="logger_action", required=True)
@@ -893,6 +933,102 @@ def run_cli(argv: list[str] | None = None) -> tuple[int, dict[str, Any], bool]:
                 force=bool(ns.force),
                 dry_run=bool(ns.dry_run),
             )
+            code = exit_code_for_payload(payload)
+            payload["exit_code"] = code
+            return code, payload, json_output
+
+        if handler == "cotrace_parse":
+            from br_plc_toolchain.services.cotrace import parse_cotrace_csv
+
+            payload = parse_cotrace_csv(
+                ns.csv_path,
+                jsonl_out=ns.jsonl_out,
+                column_separator=ns.separator,
+                decimal_mark=ns.decimal_mark,
+            )
+            payload["command"] = "cotrace parse"
+            code = exit_code_for_payload(payload)
+            payload["exit_code"] = code
+            return code, payload, json_output
+
+        if handler in {"cotrace_status", "cotrace_run"}:
+            from br_plc_toolchain import CoTraceClient, CoTraceSpec, PviClient
+
+            if handler == "cotrace_run" and not bool(ns.execute):
+                payload = {
+                    "ok": False,
+                    "error_code": "CONFIRMATION_REQUIRED",
+                    "error": "CONFIRMATION_REQUIRED: CoTrace run writes PLC agent configuration and requires --execute.",
+                    "command": "cotrace run",
+                    "exit_code": EXIT_POLICY,
+                }
+                return EXIT_POLICY, payload, json_output
+
+            if getattr(ns, "project_path", None):
+                pvi_ctx = PviClient.from_project(
+                    _resolve_cwd_path(ns.project_path),
+                    target=getattr(ns, "target", None),
+                    toolchain=getattr(ns, "toolchain", None),
+                    toolchains_path=getattr(ns, "toolchains_path", None),
+                    isolate_process=True,
+                )
+            elif getattr(ns, "ip", None):
+                pvi_ctx = PviClient.from_target(
+                    ip=str(ns.ip),
+                    name=getattr(ns, "target", None) or "cotrace_target",
+                    declared_role=getattr(ns, "declared_role", None) or "arsim",
+                    toolchain=getattr(ns, "toolchain", None),
+                    toolchains_path=getattr(ns, "toolchains_path", None),
+                    isolate_process=True,
+                )
+            else:
+                raise _CliUsageError(
+                    "cotrace status/run requires --project-path (-p) or --ip.",
+                    remediation=["Example: plc-cli cotrace status -p <project_dir> -t arsim --json"],
+                )
+            try:
+                with pvi_ctx as pvi_client:
+                    ct = CoTraceClient(pvi_client, agent_var=str(ns.agent_var or "gCoTraceAgent"))
+                    if handler == "cotrace_status":
+                        payload = ct.status()
+                        payload["command"] = "cotrace status"
+                    else:
+                        spec = CoTraceSpec(
+                            data_points=list(ns.data_points),
+                            duration_seconds=float(ns.duration_seconds),
+                            sample_time_seconds=float(ns.sample_time_seconds),
+                            pv_task_class=int(ns.pv_task_class),
+                            trigger_offset_seconds=float(ns.trigger_offset_seconds),
+                            trigger_data_point=ns.trigger_data_point,
+                            trigger_condition=ns.trigger_condition,
+                            trigger_threshold=float(ns.trigger_threshold),
+                            trigger_window=float(ns.trigger_window),
+                            file_device=str(ns.file_device),
+                            file_name=str(ns.file_name or ""),
+                            agent_var=str(ns.agent_var or "gCoTraceAgent"),
+                        )
+                        payload = ct.run(
+                            spec,
+                            execute=bool(ns.execute),
+                            timeout_seconds=ns.timeout_seconds,
+                            local_user_dir=ns.local_user_dir,
+                            ftp_host=ns.ftp_host,
+                            ftp_port=int(ns.ftp_port),
+                            ftp_user=str(ns.ftp_user),
+                            ftp_password=str(ns.ftp_password),
+                            ftp_dir=str(ns.ftp_dir),
+                            dest_dir=ns.dest_dir,
+                        )
+                        payload["command"] = "cotrace run"
+            except PermissionError as exc:
+                payload = {
+                    "ok": False,
+                    "error_code": "CONFIRMATION_REQUIRED",
+                    "error": str(exc),
+                    "command": "cotrace run",
+                    "exit_code": EXIT_POLICY,
+                }
+                return EXIT_POLICY, payload, json_output
             code = exit_code_for_payload(payload)
             payload["exit_code"] = code
             return code, payload, json_output
