@@ -1,0 +1,328 @@
+"""ARsim installation, launch, stop, and status management."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from br_plc_toolchain import pvitransfer
+from br_plc_toolchain.errors import PlcError
+from br_plc_toolchain.policy import check_sim, is_simulation_package
+from br_plc_toolchain.project import ProjectInfo, TargetInfo, find_cpu_dir, ruc_package_path
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+CREATE_NO_WINDOW = 0x08000000
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def sim_state_dir() -> Path:
+    d = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "br-plc" / "sim"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def record_path_for(ip: str, state_dir: Path | None = None) -> Path:
+    return (state_dir or sim_state_dir()) / f"{ip}.json"
+
+
+def norm_exe(path: str | Path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def query_process_image(pid: int) -> str | None:
+    if pid <= 0 or not hasattr(ctypes, "windll"):
+        return None
+    k32 = ctypes.windll.kernel32
+    handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return None
+    try:
+        size = ctypes.c_ulong(32768)
+        buf = ctypes.create_unicode_buffer(size.value)
+        ok = k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size))
+        return buf.value if ok else None
+    finally:
+        k32.CloseHandle(handle)
+
+
+def is_port_listening(ip: str, port: int = 11169, timeout: float = 0.5) -> bool:
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _kill_pid_tree(pid: int) -> None:
+    subprocess.run(
+        ["taskkill", "/PID", str(pid), "/T", "/F"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def _read_ruc_package_info(zip_path: Path) -> dict[str, Any]:
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            xml_name = next((n for n in zf.namelist() if n.lower().endswith("projectinformation.xml")), None)
+            if not xml_name:
+                return {}
+            root = ET.fromstring(zf.read(xml_name))
+    except (OSError, zipfile.BadZipFile, ET.ParseError) as exc:
+        raise PlcError("RUC_NOT_FOUND", f"Failed to read RUC package {zip_path}: {exc}") from exc
+
+    def _get(tag: str) -> str:
+        el = root.find(tag)
+        return (el.text or "").strip() if el is not None else ""
+
+    info: dict[str, Any] = {
+        "configuration_id": _get("ConfigurationID"),
+        "config_version": _get("ConfigVersion"),
+        "cpu_type": _get("CPUType"),
+        "compatible_cpu_code": _get("CompatibleCpuCode"),
+        "order_number": _get("OrderNumber"),
+        "runtime_type": _get("RuntimeType"),
+        "ar_version": _get("ARVersion"),
+    }
+    info["is_simulation"] = is_simulation_package(info)
+    return info
+
+
+def _load_record(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _is_owned_alive(rec: dict[str, Any], image_fn=query_process_image) -> tuple[bool, str | None]:
+    pid = int(rec.get("pid") or 0)
+    exe = str(rec.get("exe") or "")
+    actual = image_fn(pid)
+    if actual is None:
+        return False, None
+    return norm_exe(actual) == norm_exe(exe), actual
+
+
+def _read_ar000_log_tail(runtime_dir: Path, max_lines: int = 20) -> list[str]:
+    for rel in ("AR000log.txt", "ar000log.txt", r"USER\AR000log.txt"):
+        p = runtime_dir / rel
+        if p.is_file():
+            try:
+                return p.read_text(encoding="utf-8", errors="replace").splitlines()[-max_lines:]
+            except OSError:
+                continue
+    return []
+
+
+def sim_stop(
+    ip: str,
+    *,
+    port: int = 11169,
+    state_dir: Path | None = None,
+    image_fn=query_process_image,
+    kill_fn=_kill_pid_tree,
+    port_fn=is_port_listening,
+) -> dict[str, Any]:
+    rec_path = record_path_for(ip, state_dir)
+    rec = _load_record(rec_path)
+    if rec is None:
+        return {"ip": ip, "stopped": False, "message": f"No managed ARsim instance recorded for {ip}"}
+
+    pid = int(rec.get("pid") or 0)
+    matched, actual = _is_owned_alive(rec, image_fn=image_fn)
+    if actual is not None and not matched:
+        raise PlcError(
+            "POLICY_DENIED",
+            f"PID {pid} image ({actual}) does not match recorded ARsim ({rec.get('exe')}); refusing to stop",
+        )
+    if matched:
+        kill_fn(pid)
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and port_fn(ip, port, 0.3):
+            time.sleep(0.25)
+
+    try:
+        rec_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return {"ip": ip, "pid": pid, "stopped": matched, "listening": port_fn(ip, port, 0.3)}
+
+
+def sim_status(
+    *,
+    state_dir: Path | None = None,
+    image_fn=query_process_image,
+    port_fn=is_port_listening,
+) -> dict[str, Any]:
+    sdir = state_dir or sim_state_dir()
+    instances: list[dict[str, Any]] = []
+    cleaned = 0
+    for rec_path in sorted(sdir.glob("*.json")):
+        rec = _load_record(rec_path)
+        if rec is None:
+            rec_path.unlink(missing_ok=True)
+            cleaned += 1
+            continue
+        matched, _ = _is_owned_alive(rec, image_fn=image_fn)
+        if not matched:
+            rec_path.unlink(missing_ok=True)
+            cleaned += 1
+            continue
+        ip = str(rec.get("ip") or rec_path.stem)
+        instances.append(
+            {
+                "ip": ip,
+                "pid": int(rec.get("pid") or 0),
+                "family": rec.get("family"),
+                "project": rec.get("project"),
+                "config": rec.get("config"),
+                "started": rec.get("started"),
+                "alive": True,
+                "listening": port_fn(ip, 11169, 0.3),
+            }
+        )
+    return {"instances": instances, "cleaned": cleaned}
+
+
+def sim_start(
+    project: ProjectInfo,
+    config: str,
+    target: TargetInfo,
+    *,
+    foreground: bool = False,
+    timeout: float = 180.0,
+) -> dict[str, Any]:
+    cpu = find_cpu_dir(project.root, config)
+    ruc_path = ruc_package_path(project.root, config, cpu)
+    check_sim(target, project, config, ruc_path=ruc_path)
+    if not ruc_path.is_file():
+        raise PlcError(
+            "RUC_NOT_FOUND",
+            f"RUC package not found: {ruc_path}",
+            hint="Run `plc-cli build --sim --ruc` first",
+        )
+    pkg_info = _read_ruc_package_info(ruc_path)
+    if not pkg_info.get("is_simulation"):
+        raise PlcError("POLICY_DENIED", "RUC package is not a simulation package", hint="Rebuild with `--sim --ruc`")
+
+    # Handle occupied port
+    if is_port_listening(target.ip, target.port, 0.5):
+        rec = _load_record(record_path_for(target.ip))
+        if rec is not None and _is_owned_alive(rec)[0]:
+            sim_stop(target.ip, port=target.port)
+        else:
+            raise PlcError(
+                "SIM_IP_OCCUPIED",
+                f"{target.ip}:{target.port} is already in use by another process",
+                hint="Choose another 127.x IP or stop the conflicting process manually",
+            )
+
+    install_dir = project.root / "Temp" / "Simulation" / "plc-cli" / target.ip
+    marker_path = install_dir / "plc-cli-sim.json"
+    if install_dir.exists():
+        if not marker_path.is_file():
+            raise PlcError("USAGE", f"Refusing to overwrite unmanaged simulation directory: {install_dir}")
+        shutil.rmtree(install_dir)
+
+    runtime_dir = install_dir / "runtime"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+
+    if project.family == "AS6":
+        pil = [f'OfflineCommissioning "{ruc_path}", "ARSim", "", "DestinationDirectory=\'{runtime_dir}\'", "Start=0"']
+    else:
+        pil = [f'CreateARsimStructure "{ruc_path}", "{runtime_dir}", "Start=0"']
+
+    res = pvitransfer.run(pil, pvi_family=project.pvi_family, timeout=min(timeout, 120.0))
+    loader_exe = runtime_dir / "ar000loader.exe"
+    if res["completion"] != "success" or not loader_exe.is_file():
+        raise PlcError(
+            "PVITRANSFER_FAILED",
+            f"Failed to provision ARsim runtime in {runtime_dir}",
+            data={"log": res["log_path"], "lines": res["lines"][-10:]},
+        )
+
+    cmd = [str(loader_exe), "-s", f"-simulationIP={target.ip}"]
+    warnings: list[str] = []
+    flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(runtime_dir),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=flags,
+        )
+    except OSError:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(runtime_dir),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+        )
+        warnings.append("ARsim started without CREATE_BREAKAWAY_FROM_JOB; it follows the current shell")
+
+    deadline = time.monotonic() + max(timeout, 10.0)
+    ready = False
+    while time.monotonic() < deadline:
+        if is_port_listening(target.ip, target.port, 0.5):
+            ready = True
+            break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.5)
+
+    if not ready:
+        _kill_pid_tree(proc.pid)
+        tail = _read_ar000_log_tail(runtime_dir)
+        raise PlcError(
+            "SIM_START_TIMEOUT",
+            f"ARsim did not listen on {target.ip}:{target.port} within {timeout}s",
+            data={"log_tail": tail},
+        )
+
+    rec = {
+        "ip": target.ip,
+        "pid": proc.pid,
+        "exe": str(loader_exe),
+        "project": str(project.root),
+        "config": config,
+        "dir": str(install_dir),
+        "started": datetime.now(timezone.utc).isoformat(),
+        "family": project.family,
+    }
+    rec_json = json.dumps(rec, indent=2)
+    record_path_for(target.ip).write_text(rec_json, encoding="utf-8")
+    marker_path.write_text(rec_json, encoding="utf-8")
+
+    if foreground:
+        try:
+            while proc.poll() is None:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            sim_stop(target.ip, port=target.port)
+            rec["stopped"] = True
+
+    if warnings:
+        rec["_warnings"] = warnings
+    return rec

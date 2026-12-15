@@ -122,19 +122,26 @@ def _handle_logger_read(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_sim_start(args: argparse.Namespace) -> dict[str, Any]:
-    from br_plc_toolchain.policy import check_sim
+    from br_plc_toolchain.sim import sim_start
 
     proj, cfg, target = _resolve_target_for_args(args, require_project=True)
-    check_sim(target, proj, cfg, check_ruc_freshness=False)
-    raise PlcError("NOT_IMPLEMENTED", "Command 'sim start' is not implemented yet")
+    assert cfg is not None
+    return sim_start(proj, cfg, target, foreground=bool(args.foreground), timeout=float(args.timeout or 180.0))
 
 
 def _handle_sim_stop(args: argparse.Namespace) -> dict[str, Any]:
     from br_plc_toolchain.policy import check_sim
+    from br_plc_toolchain.sim import sim_stop
 
     proj, cfg, target = _resolve_target_for_args(args)
     check_sim(target, proj, cfg, check_ruc_freshness=False)
-    raise PlcError("NOT_IMPLEMENTED", "Command 'sim stop' is not implemented yet")
+    return sim_stop(target.ip, port=target.port)
+
+
+def _handle_sim_status(_args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain.sim import sim_status
+
+    return sim_status()
 
 
 def _handle_version(_args: argparse.Namespace) -> dict[str, Any]:
@@ -176,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim_stop.set_defaults(_cmd="sim stop", _timeout=30.0, _handler=_handle_sim_stop)
 
     p_sim_status = sim_sub.add_parser("status", parents=[common], help="Show managed ARsim status")
-    p_sim_status.set_defaults(_cmd="sim status", _timeout=10.0, _handler=_stub_handler("sim status"))
+    p_sim_status.set_defaults(_cmd="sim status", _timeout=10.0, _handler=_handle_sim_status)
 
     # transfer
     p_xfer = sub.add_parser("transfer", parents=[common], help="Inspect or download RUC package")
