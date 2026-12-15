@@ -240,12 +240,18 @@ def _handle_transfer(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_logger_read(args: argparse.Namespace) -> dict[str, Any]:
-    from br_plc_toolchain.policy import check_logger_module
+    from br_plc_toolchain.logger import read_logger
 
-    modules = args.modules or ["$arlogsys", "$arlogusr"]
-    for m in modules:
-        check_logger_module(m)
-    raise PlcError("NOT_IMPLEMENTED", "Command 'logger read' is not implemented yet")
+    proj, _, target = _resolve_target_for_args(args)
+    fam = _resolve_pvi_family_for_args(args, proj)
+    return read_logger(
+        target,
+        fam,
+        modules=args.modules,
+        level=args.level,
+        count=int(args.count),
+        timeout=float(args.timeout or 120.0),
+    )
 
 
 def _handle_sim_start(args: argparse.Namespace) -> dict[str, Any]:

@@ -433,7 +433,7 @@ tests/
 | 8 | PVI 层（进程内） | 完成 | `stage-08-pvi.md` |
 | 9 | daemon | 完成 | `stage-09-daemon.md` |
 | 10 | transfer | 完成 | `stage-10-transfer.md` |
-| 11 | logger | 未开始 | `stage-11-logger.md` |
+| 11 | logger | 完成 | `stage-11-logger.md` |
 | 12 | cotrace 扩展 | 未开始 | `stage-12-cotrace.md` |
 | 13 | AS4 全流程 | 未开始 | `stage-13-as4.md` |
 | 14 | 文档 | 未开始 | `stage-14-docs.md` |
@@ -1250,7 +1250,7 @@ Severity;RecordID;Time;ID;Area;Entered by;Origin;ASCII Data;Binary Data;Logbook;
 - warning 映射为 warning；
 - error、fatal 都映射为 error；
 - 其他值映射为 info，并记一条 warning。
-- 【待探测】实际会出现哪些取值，阶段 11 时记录。
+- 【已实测】AS6 ARsim 实测出现 `Info`、`Success`、`Warning`，均命中上述映射表，无未知级别。
 
 **排序：** Time 是 ISO 格式，可以直接按字符串排序，倒序。
 
