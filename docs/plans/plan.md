@@ -430,7 +430,7 @@ tests/
 | 5 | build | 完成 | `stage-05-build.md` |
 | 6 | PVITransfer 执行器 | 完成 | `stage-06-pvitransfer.md` |
 | 7 | sim | 完成 | `stage-07-sim.md` |
-| 8 | PVI 层（进程内） | 未开始 | `stage-08-pvi.md` |
+| 8 | PVI 层（进程内） | 完成 | `stage-08-pvi.md` |
 | 9 | daemon | 未开始 | `stage-09-daemon.md` |
 | 10 | transfer | 未开始 | `stage-10-transfer.md` |
 | 11 | logger | 未开始 | `stage-11-logger.md` |
@@ -948,7 +948,7 @@ ANSL 端口：11169
 3. 泵事件，直到收到 `PVI_ARRANGE`，最多等 5 s。只有在 ARRANGE 之后才创建对象。
    - 收到 `PVI_DISCONN` 时，所有 LinkID 都已失效：清空全部缓存，通知所有订阅出错。
    - 下次收到 ARRANGE 时重建 line 和 device。CPU 及其以下的对象等到下次请求时再按需重建。
-   - 【待探测】初始化成功后 ARRANGE 一定会到吗？
+   - 【已实测】初始化并注册全局事件后，必然立即依次收到 `PVI_CONNECT (240)` 与 `PVI_ARRANGE (242)`。
 4. 对象名是层级路径，descriptor 中 `CD` 的值一律加双引号：
 
    | 对象 | 名称 | 类型 | descriptor | link descriptor |
@@ -966,20 +966,20 @@ ANSL 端口：11169
    - 期间只收到非 0 的 ErrCode：继续等，直到超时，然后报 `PVI_UNREACHABLE`，并附上最后一次的错误码文本。
    - 如果一直没有事件，再试一次同步读 STATUS，成功也算连上。
    - 运行中，CPU 链接上收到非 0 的 ERROR 事件，说明连接断了：把该 CPU 标记为断开，下一次请求时解除并重建它和它下面的全部对象。
-   - 【待探测】事件序列的实际样子。
+   - 【已实测】依次创建 Line、Device、CPU 后，每个对象各收到一条 `nType=3 (ERROR)`、`ErrCode=0` 的连接成功事件。
 6. **列表：** `PviXRead(cpu, LIST_TASK)` 返回以制表符分隔的任务名。`PviXRead(cpu 或 task, LIST_PVAR)` 返回以制表符分隔的项，每项的格式是 `name OT=...`，取第一个空格之前的部分。
    - 缓冲区从 64 KiB 开始，结果里找不到 NUL 就加倍，最大 16 MiB。只用固定大小会被截断，旧版遇到过这个问题。
 7. **CPU 状态：**
    - 读：`PviXRead(cpu, STATUS)` 得到 `ST=WarmStart` 这样的 `KEY=value` 串。`ST` 到 RunState 的映射为：WarmStart、ColdStart 对应 RUN，Diagnose 对应 DIAG，Error、Reset 对应 SERV，其他为 UNKNOWN。
    - 写：`PviXWrite(cpu, STATUS, b"ST=WarmStart\0")`，或者 `ST=ColdStart`。
-   - 【待探测】重启之后的事件序列，以及恢复正常需要多长时间。
+   - 【已实测】`PviXWrite(cpu, STATUS, b"ST=WarmStart\0")` 返回 0 后，约 1.1 s 收到 CPU `nType=3, ErrCode=11022`（断开），约 4.1 s 收到 `nType=3, ErrCode=0`（重连），随后读 STATUS 为 `ST=WarmStart`。
 8. **CPU 信息：** `PviXRead(cpu, CPU_INFO)` 返回 `KEY=value` 串，解析用的正则是 `(\w+)=("[^"]*"|\S*)`。
-   - 【待探测】实际有哪些键，哪个键是 CPU 型号，哪个是 AR 版本。如果拿不到 AR 版本，再试 `VERSION`。
+   - 【已实测】AS6 下 `CPU_INFO (50)` 返回 `CT=1A4000.00`（`CT` 为 CPU 型号），`VERSION (2)` 返回 `6.7.8`（AR 版本）。
 
 ### A.5 变量类型串与编解码
 
 - 读取类型：先 `PviXRead(var, TYPE_EXTERN)`，得到类型、成员、`VS`、`AT`、`SN`；再 `PviXRead(var, TYPE_INTERN)`，得到 DATA 实际使用的 `VL`。缓冲区从 64 KiB 起按需加倍，最大 4 MiB。
-  - 【待探测】只用 TYPE（13）是否就够了。
+  - 【已实测】只用 `TYPE (13)` 不够：它会省略结构体成员名（返回 `{. VT=boolean}`）。必须用 `TYPE_EXTERN (14)` 获取成员名/SN/AT/VS，并用 `TYPE_INTERN (19)` 获取打包后的线缆 `VL`（如 `gScaleTest` 的 EXTERN `VL=48`、INTERN `VL=39`）。创建变量对象后可直接同步 `PviXRead(DATA)`，无需先泵事件。
 - **类型串格式**（推断自 pvipy）：先是变量自身的 `KEY=value` 列表，后面跟着若干个成员块 `{.Member VT=... VL=.. VN=.. VO=..}`。正则：
   - 顶层：`([A-Z]{2}=[\w\x2C\x3B\x2D]+)|(\{[^}]+\})`
   - 成员：`(\x2E[\w\x2E]+)|([A-Z]{2}=[\w\x2C\x3B\x2D]+)`，成员名以 `.` 开头
@@ -1012,7 +1012,7 @@ ANSL 端口：11169
   5. 叶子本身是数组时，整体作为一个叶子读取，值为列表。
   6. 叶子总数超过 256 时报错。
   7. 每个叶子单独建变量对象来读取，`CD` 为 `<变量名><成员路径>`，比如 `gScaleTest.Parameters.InMin`。
-  - 【待探测】成员名里是否会带上数组下标。
+  - 【已实测】成员名形如 `.Parameters.InMax`（以 `.` 开头，嵌套路径完整展开），结构体数组下标按 `VS=a,lo,hi` 笛卡尔积插入。
 
 ### A.6 事件泵与线程循环
 
@@ -1026,7 +1026,7 @@ ANSL 端口：11169
   2. `PviXGetResponseInfo(h, w, None, &len, &info, sizeof)`；
   3. 按 `info.nType` 和 `info.LinkID` 分派。**每个响应都必须恰好调用一次 `PviXReadResponse`。** DATA 事件传入缓冲区以读出数据；其他事件，以及不认识的 LinkID，传 `NULL, 0` 丢弃。
 - 订阅期间，DATA 事件对应的 LinkID 会被映射到订阅的回调，回调负责解码，并把 `(t, var, value)` 放进订阅的队列。
-- 【待探测】`RF > 0` 时，是每个周期都推送，还是只在值变化时推送。实测结果要写进 4.8 和 README。
+- 【已实测】`RF > 0` 加 `EV=ed` 时，创建后会推送 1 次初始值，此后**仅在值变化时按 `RF` 周期推送**（实测 2 s 内变化的 `CycleCount` 收到 14 次，静态 `InMax` 仅收到 1 次）。
 
 ### A.7 常见错误码
 

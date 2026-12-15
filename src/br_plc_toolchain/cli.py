@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import threading
 from typing import Any, Callable
 
 from br_plc_toolchain import __version__
@@ -84,24 +86,123 @@ def _handle_build(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _resolve_pvi_family_for_args(args: argparse.Namespace, proj: Any) -> int:
+    from br_plc_toolchain.toolchain import resolve_pvi_family
+
+    return resolve_pvi_family(args.pvi, proj.pvi_family if proj is not None else None)
+
+
+def _online_request(pvi_family: int, op: str, target: Any, args_dict: dict[str, Any], timeout: float) -> Any:
+    t_dict = {"ip": target.ip, "port": target.port} if target is not None else None
+    if os.environ.get("BR_PLC_NO_DAEMON") == "1":
+        from br_plc_toolchain.pvi.host import PviHost
+
+        host = PviHost(pvi_family)
+        host.start()
+        try:
+            return host.dispatch(op, t_dict, args_dict, timeout=timeout)
+        finally:
+            host.close()
+    raise PlcError("NOT_IMPLEMENTED", "Daemon mode is not implemented until Stage 9 (set BR_PLC_NO_DAEMON=1)")
+
+
+def _online_watch(
+    pvi_family: int,
+    target: Any,
+    args_dict: dict[str, Any],
+    emit: Callable[[dict[str, Any]], None],
+) -> dict[str, Any]:
+    t_dict = {"ip": target.ip, "port": target.port}
+    if os.environ.get("BR_PLC_NO_DAEMON") == "1":
+        from br_plc_toolchain.pvi.host import PviHost
+
+        host = PviHost(pvi_family)
+        host.start()
+        cancel = threading.Event()
+        try:
+            return host.watch(t_dict, args_dict, emit, cancel_event=cancel)
+        except KeyboardInterrupt:
+            cancel.set()
+            raise
+        finally:
+            host.close()
+    raise PlcError("NOT_IMPLEMENTED", "Daemon mode is not implemented until Stage 9 (set BR_PLC_NO_DAEMON=1)")
+
+
+def _handle_plc_info(args: argparse.Namespace) -> dict[str, Any]:
+    proj, _, target = _resolve_target_for_args(args)
+    fam = _resolve_pvi_family_for_args(args, proj)
+    res = _online_request(fam, "info", target, {}, float(args.timeout or 30.0))
+    res["role"] = target.role
+    return res
+
+
+def _handle_var_list(args: argparse.Namespace) -> dict[str, Any]:
+    proj, _, target = _resolve_target_for_args(args)
+    fam = _resolve_pvi_family_for_args(args, proj)
+    return _online_request(
+        fam, "list", target, {"task": args.task, "filter": args.pattern}, float(args.timeout or 30.0)
+    )
+
+
+def _handle_var_read(args: argparse.Namespace) -> dict[str, Any] | None:
+    proj, _, target = _resolve_target_for_args(args)
+    fam = _resolve_pvi_family_for_args(args, proj)
+    if args.watch:
+        if args.interval < 1:
+            raise PlcError("USAGE", "--interval must be >= 1 ms")
+        as_json = bool(args.as_json)
+
+        def _emit(ev: dict[str, Any]) -> None:
+            if as_json:
+                if ev.get("event") == "error":
+                    row = {"t": ev.get("t", 0.0), "var": ev.get("var", ""), "error": {"code": ev.get("code"), "message": ev.get("message")}}
+                else:
+                    row = {"t": ev["t"], "var": ev["var"], "value": ev["value"]}
+                print(json.dumps(row, ensure_ascii=False), flush=True)
+            else:
+                if ev.get("event") == "error":
+                    print(f"error[{ev.get('code')}]: {ev.get('message')}", file=sys.stderr, flush=True)
+                else:
+                    print(f"  {ev['t']:6.3f}  {ev['var']} = {ev['value']}", flush=True)
+
+        stats = _online_watch(
+            fam,
+            target,
+            {"vars": args.vars, "interval": args.interval, "duration": args.duration, "count": args.count},
+            _emit,
+        )
+        if as_json:
+            print(json.dumps(make_envelope(ok=True, command="var read", data=stats), ensure_ascii=False), flush=True)
+        return None
+
+    res = _online_request(fam, "read", target, {"vars": args.vars}, float(args.timeout or 30.0))
+    if res.get("errors"):
+        res["_exit_code"] = 1
+    return res
+
+
 def _handle_var_write(args: argparse.Namespace) -> dict[str, Any]:
     from br_plc_toolchain.policy import check_write
 
-    _, _, target = _resolve_target_for_args(args)
+    proj, _, target = _resolve_target_for_args(args)
     pairs = [split_var_assignment(item) for item in args.assignments]
     for name, _ in pairs:
         check_write(target, name)
-    raise PlcError("NOT_IMPLEMENTED", "Command 'var write' is not implemented yet")
+    fam = _resolve_pvi_family_for_args(args, proj)
+    items = [{"var": n, "value": v} for n, v in pairs]
+    return _online_request(fam, "write", target, {"items": items, "execute": bool(args.execute)}, float(args.timeout or 30.0))
 
 
 def _handle_plc_restart(args: argparse.Namespace) -> dict[str, Any]:
     from br_plc_toolchain.policy import check_restart
 
-    _, _, target = _resolve_target_for_args(args)
+    proj, _, target = _resolve_target_for_args(args)
     check_restart(target)
     if not args.execute:
         return {"executed": False, "target": target.ip, "mode": args.mode, "action": f"restart {args.mode}"}
-    raise PlcError("NOT_IMPLEMENTED", "Command 'plc restart' is not implemented yet")
+    fam = _resolve_pvi_family_for_args(args, proj)
+    return _online_request(fam, "restart", target, {"mode": args.mode}, float(args.timeout or 120.0))
 
 
 def _handle_transfer(args: argparse.Namespace) -> dict[str, Any]:
@@ -195,7 +296,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plc = sub.add_parser("plc", parents=[common], help="Query or restart PLC")
     plc_sub = p_plc.add_subparsers(dest="_sub", metavar="SUBCOMMAND")
     p_plc_info = plc_sub.add_parser("info", parents=[common], help="Read PLC status and info")
-    p_plc_info.set_defaults(_cmd="plc info", _timeout=30.0, _handler=_stub_handler("plc info"))
+    p_plc_info.set_defaults(_cmd="plc info", _timeout=30.0, _handler=_handle_plc_info)
 
     p_plc_restart = plc_sub.add_parser("restart", parents=[common], help="Warm or cold restart PLC")
     p_plc_restart.add_argument("mode", choices=["warm", "cold"])
@@ -208,7 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_var_list = var_sub.add_parser("list", parents=[common], help="List global or task variables")
     p_var_list.add_argument("task", nargs="?", default=None)
     p_var_list.add_argument("--filter", dest="pattern", default=None)
-    p_var_list.set_defaults(_cmd="var list", _timeout=30.0, _handler=_stub_handler("var list"))
+    p_var_list.set_defaults(_cmd="var list", _timeout=30.0, _handler=_handle_var_list)
 
     p_var_read = var_sub.add_parser("read", parents=[common], help="Read or watch PLC variables")
     p_var_read.add_argument("vars", nargs="+", metavar="VAR")
@@ -216,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_var_read.add_argument("--interval", type=int, default=100)
     p_var_read.add_argument("--duration", type=float, default=None)
     p_var_read.add_argument("--count", type=int, default=None)
-    p_var_read.set_defaults(_cmd="var read", _timeout=30.0, _handler=_stub_handler("var read"))
+    p_var_read.set_defaults(_cmd="var read", _timeout=30.0, _handler=_handle_var_read)
 
     p_var_write = var_sub.add_parser("write", parents=[common], help="Write PLC variables")
     p_var_write.add_argument("assignments", nargs="+", metavar="VAR=VALUE")
