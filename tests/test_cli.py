@@ -19,16 +19,16 @@ class TestCliSkeleton(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue()
 
     def test_global_options_any_position(self) -> None:
-        rc1, out1, _ = self._run(["--json", "var", "read", "x"])
-        rc2, out2, _ = self._run(["var", "--json", "read", "x"])
-        rc3, out3, _ = self._run(["var", "read", "x", "--json"])
-        self.assertEqual((rc1, rc2, rc3), (1, 1, 1))
+        rc1, out1, _ = self._run(["--json", "var", "write", "x=1", "--ip", "192.0.2.10"])
+        rc2, out2, _ = self._run(["var", "--json", "write", "x=1", "--ip", "192.0.2.10"])
+        rc3, out3, _ = self._run(["var", "write", "x=1", "--ip", "192.0.2.10", "--json"])
+        self.assertEqual((rc1, rc2, rc3), (3, 3, 3))
         self.assertEqual(out1, out2)
         self.assertEqual(out2, out3)
         payload = json.loads(out1)
         self.assertFalse(payload["ok"])
-        self.assertEqual(payload["command"], "var read")
-        self.assertEqual(payload["error"]["code"], "NOT_IMPLEMENTED")
+        self.assertEqual(payload["command"], "var write")
+        self.assertEqual(payload["error"]["code"], "POLICY_DENIED")
 
     def test_global_project_and_ip_positions(self) -> None:
         p = build_parser()

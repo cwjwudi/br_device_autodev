@@ -103,7 +103,9 @@ def _online_request(pvi_family: int, op: str, target: Any, args_dict: dict[str, 
             return host.dispatch(op, t_dict, args_dict, timeout=timeout)
         finally:
             host.close()
-    raise PlcError("NOT_IMPLEMENTED", "Daemon mode is not implemented until Stage 9 (set BR_PLC_NO_DAEMON=1)")
+    from br_plc_toolchain import daemon
+
+    return daemon.request(pvi_family, op, t_dict, args_dict, timeout=timeout)
 
 
 def _online_watch(
@@ -126,7 +128,22 @@ def _online_watch(
             raise
         finally:
             host.close()
-    raise PlcError("NOT_IMPLEMENTED", "Daemon mode is not implemented until Stage 9 (set BR_PLC_NO_DAEMON=1)")
+    from br_plc_toolchain import daemon
+
+    return daemon.stream_watch(pvi_family, t_dict, args_dict, emit)
+
+
+def _handle_daemon_status(_args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain import daemon
+
+    return daemon.daemon_status()
+
+
+def _handle_daemon_stop(args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain import daemon
+
+    fam = int(args.pvi) if args.pvi is not None else None
+    return daemon.daemon_stop(fam)
 
 
 def _handle_plc_info(args: argparse.Namespace) -> dict[str, Any]:
@@ -337,10 +354,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_daemon = sub.add_parser("daemon", parents=[common], help="Manage background PVI daemon")
     d_sub = p_daemon.add_subparsers(dest="_sub", metavar="SUBCOMMAND")
     p_d_status = d_sub.add_parser("status", parents=[common], help="Show running daemons")
-    p_d_status.set_defaults(_cmd="daemon status", _timeout=10.0, _handler=_stub_handler("daemon status"))
+    p_d_status.set_defaults(_cmd="daemon status", _timeout=10.0, _handler=_handle_daemon_status)
 
     p_d_stop = d_sub.add_parser("stop", parents=[common], help="Stop running daemon(s)")
-    p_d_stop.set_defaults(_cmd="daemon stop", _timeout=15.0, _handler=_stub_handler("daemon stop"))
+    p_d_stop.set_defaults(_cmd="daemon stop", _timeout=15.0, _handler=_handle_daemon_stop)
 
     load_extensions(sub, [common])
     return parser
