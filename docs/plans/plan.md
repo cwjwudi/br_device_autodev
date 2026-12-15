@@ -427,7 +427,7 @@ tests/
 | 2 | CLI 骨架 | 完成 | `stage-02-cli-skeleton.md` |
 | 3 | 工程与工具链 | 完成 | `stage-03-project-toolchain.md` |
 | 4 | 安全策略 | 完成 | `stage-04-policy.md` |
-| 5 | build | 未开始 | `stage-05-build.md` |
+| 5 | build | 完成 | `stage-05-build.md` |
 | 6 | PVITransfer 执行器 | 未开始 | `stage-06-pvitransfer.md` |
 | 7 | sim | 未开始 | `stage-07-sim.md` |
 | 8 | PVI 层（进程内） | 未开始 | `stage-08-pvi.md` |
@@ -1203,7 +1203,7 @@ BR.AS.Build.exe "<工程.apj>" -c <config> [-buildMode Build|Rebuild] [-simulati
     <InstallstickZipPrefix>APCRTH</InstallstickZipPrefix>
   </ProjectInformation>
   ```
-  AS6 的仿真包里 `RuntimeType` 预计是 `ARSim`（见附录 C 中的补救命令），以阶段 5 实际导出的 fixture 为准。
+  AS6 的仿真包里 `RuntimeType` 实测同样是 `AR Simulation`（`RucPackageVersion="2"`，`ARVersion` 为 `6.7.8`，`OrderNumber` 为 `PC`），已导出为 `tests/fixtures/ProjectInformation-as6.xml`。
 - **输出给用户的字段：** `configuration_id`、`config_version`、`cpu_type`、`compatible_cpu_code`、`order_number`、`runtime_type`、`ar_version`、`is_simulation`。
 
 ## 附录 E：ARsim

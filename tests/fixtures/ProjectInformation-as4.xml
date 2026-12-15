@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ProjectInformation>
+	<ConfigurationID>SD_SMA_SCADA_DEMO_Config1</ConfigurationID>
+	<ConfigVersion>1.0.0</ConfigVersion>
+	<CPUType>AR000</CPUType>
+	<CompatibleCpuCode>5APC3100.KBU2-000</CompatibleCpuCode>
+	<OrderNumber>5APC3100.KBU2-000</OrderNumber>
+	<RuntimeType>AR Simulation</RuntimeType>
+	<ARVersion>J4.93</ARVersion>
+	<BRModuleSystem>SAFE</BRModuleSystem>
+	<UserPartitionSize>104857600</UserPartitionSize>
+	<LoggerModulesSize>2252800</LoggerModulesSize>
+	<InstallstickZipPrefix>APCRTH</InstallstickZipPrefix>
+</ProjectInformation>

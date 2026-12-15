@@ -69,6 +69,21 @@ def _resolve_target_for_args(args: argparse.Namespace, *, require_project: bool 
     return proj, cfg, target
 
 
+def _handle_build(args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain.build import run_build
+
+    proj, cfg, _ = _resolve_target_for_args(args, require_project=True)
+    assert cfg is not None
+    return run_build(
+        proj,
+        cfg,
+        rebuild=bool(args.rebuild),
+        ruc=bool(args.ruc),
+        sim=bool(args.sim),
+        timeout=float(args.timeout or 900.0),
+    )
+
+
 def _handle_var_write(args: argparse.Namespace) -> dict[str, Any]:
     from br_plc_toolchain.policy import check_write
 
@@ -148,7 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--rebuild", action="store_true", default=False)
     p_build.add_argument("--ruc", action="store_true", default=False)
     p_build.add_argument("--sim", action="store_true", default=False)
-    p_build.set_defaults(_cmd="build", _timeout=900.0, _handler=_stub_handler("build"))
+    p_build.set_defaults(_cmd="build", _timeout=900.0, _handler=_handle_build)
 
     # sim
     p_sim = sub.add_parser("sim", parents=[common], help="Manage ARsim lifecycle")

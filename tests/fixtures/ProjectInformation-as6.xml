@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ProjectInformation RucPackageVersion="2">
+	<ConfigurationID>base_prj_Config1</ConfigurationID>
+	<ConfigVersion>1.0.0</ConfigVersion>
+	<CPUType>AR000</CPUType>
+	<CompatibleCpuCode></CompatibleCpuCode>
+	<OrderNumber>PC</OrderNumber>
+	<RuntimeType>AR Simulation</RuntimeType>
+	<ARVersion>6.7.8</ARVersion>
+	<BRModuleSystem>SAFE</BRModuleSystem>
+	<UserPartitionSize>0</UserPartitionSize>
+	<LoggerModulesSize>2252800</LoggerModulesSize>
+	<AdditionalZipFileNamePrefix>AR000</AdditionalZipFileNamePrefix>
+</ProjectInformation>
