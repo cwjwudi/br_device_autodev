@@ -50,10 +50,12 @@ def _stub_handler(command_name: str) -> Callable[[argparse.Namespace], dict[str,
 
 
 def _handle_version(_args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain.toolchain import discover_all
+
     return {
         "version": __version__,
         "python": sys.executable,
-        "toolchains": {},
+        "toolchains": discover_all(),
     }
 
 
