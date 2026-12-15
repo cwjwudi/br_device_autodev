@@ -1,0 +1,322 @@
+"""CLI command table, argument parsing, output rendering, and dispatch."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any, Callable
+
+from br_plc_toolchain import __version__
+from br_plc_toolchain.errors import PlcError
+from br_plc_toolchain.ext import load_extensions
+
+
+class _CliParser(argparse.ArgumentParser):
+    """ArgumentParser that raises PlcError('USAGE') instead of sys.exit(2)."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise PlcError("USAGE", message)
+
+
+def split_var_assignment(item: str) -> tuple[str, str]:
+    """Split `VAR=VALUE` on the first `=`."""
+    if "=" not in item:
+        raise PlcError("USAGE", f"Expected VAR=VALUE, got: {item!r}")
+    name, raw_value = item.split("=", 1)
+    name = name.strip()
+    if not name:
+        raise PlcError("USAGE", f"Empty variable name in assignment: {item!r}")
+    return name, raw_value
+
+
+def _make_common_parent() -> argparse.ArgumentParser:
+    p = _CliParser(add_help=False)
+    p.add_argument("-p", "--project", default=argparse.SUPPRESS, help="Project directory or .apj file")
+    p.add_argument("--config", default=argparse.SUPPRESS, help="AS configuration name")
+    p.add_argument("-t", "--target", default=argparse.SUPPRESS, help="Target name from br-auto-dev.json")
+    p.add_argument("--ip", default=argparse.SUPPRESS, help="Ad-hoc target IP address (overrides -t)")
+    p.add_argument("--pvi", choices=["4", "6"], default=argparse.SUPPRESS, help="PVI family (4 or 6)")
+    p.add_argument("--json", dest="as_json", action="store_true", default=argparse.SUPPRESS, help="Output JSON")
+    p.add_argument("--timeout", type=float, default=argparse.SUPPRESS, help="Command timeout in seconds")
+    return p
+
+
+def _stub_handler(command_name: str) -> Callable[[argparse.Namespace], dict[str, Any]]:
+    def _run(_args: argparse.Namespace) -> dict[str, Any]:
+        raise PlcError("NOT_IMPLEMENTED", f"Command '{command_name}' is not implemented yet")
+
+    return _run
+
+
+def _handle_version(_args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "version": __version__,
+        "python": sys.executable,
+        "toolchains": {},
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = _make_common_parent()
+    parser = _CliParser(
+        prog="plc-cli",
+        description="B&R Automation Studio & PVI CLI toolchain",
+        parents=[common],
+    )
+    parser.add_argument("--version", action="store_true", default=False, help="Show version and toolchains")
+
+    sub = parser.add_subparsers(dest="_group", metavar="COMMAND")
+
+    # build
+    p_build = sub.add_parser("build", parents=[common], help="Build AS project")
+    p_build.add_argument("--rebuild", action="store_true", default=False)
+    p_build.add_argument("--ruc", action="store_true", default=False)
+    p_build.add_argument("--sim", action="store_true", default=False)
+    p_build.set_defaults(_cmd="build", _timeout=900.0, _handler=_stub_handler("build"))
+
+    # sim
+    p_sim = sub.add_parser("sim", parents=[common], help="Manage ARsim lifecycle")
+    sim_sub = p_sim.add_subparsers(dest="_sub", metavar="SUBCOMMAND")
+    p_sim_start = sim_sub.add_parser("start", parents=[common], help="Install and start ARsim")
+    p_sim_start.add_argument("--foreground", action="store_true", default=False)
+    p_sim_start.set_defaults(_cmd="sim start", _timeout=180.0, _handler=_stub_handler("sim start"))
+
+    p_sim_stop = sim_sub.add_parser("stop", parents=[common], help="Stop managed ARsim")
+    p_sim_stop.set_defaults(_cmd="sim stop", _timeout=30.0, _handler=_stub_handler("sim stop"))
+
+    p_sim_status = sim_sub.add_parser("status", parents=[common], help="Show managed ARsim status")
+    p_sim_status.set_defaults(_cmd="sim status", _timeout=10.0, _handler=_stub_handler("sim status"))
+
+    # transfer
+    p_xfer = sub.add_parser("transfer", parents=[common], help="Inspect or download RUC package")
+    p_xfer.add_argument("--execute", action="store_true", default=False)
+    p_xfer.add_argument("--package", default=None, help="Override RUC package zip path")
+    p_xfer.set_defaults(_cmd="transfer", _timeout=300.0, _handler=_stub_handler("transfer"))
+
+    # plc
+    p_plc = sub.add_parser("plc", parents=[common], help="Query or restart PLC")
+    plc_sub = p_plc.add_subparsers(dest="_sub", metavar="SUBCOMMAND")
+    p_plc_info = plc_sub.add_parser("info", parents=[common], help="Read PLC status and info")
+    p_plc_info.set_defaults(_cmd="plc info", _timeout=30.0, _handler=_stub_handler("plc info"))
+
+    p_plc_restart = plc_sub.add_parser("restart", parents=[common], help="Warm or cold restart PLC")
+    p_plc_restart.add_argument("mode", choices=["warm", "cold"])
+    p_plc_restart.add_argument("--execute", action="store_true", default=False)
+    p_plc_restart.set_defaults(_cmd="plc restart", _timeout=120.0, _handler=_stub_handler("plc restart"))
+
+    # var
+    p_var = sub.add_parser("var", parents=[common], help="List, read, or write PLC variables")
+    var_sub = p_var.add_subparsers(dest="_sub", metavar="SUBCOMMAND")
+    p_var_list = var_sub.add_parser("list", parents=[common], help="List global or task variables")
+    p_var_list.add_argument("task", nargs="?", default=None)
+    p_var_list.add_argument("--filter", dest="pattern", default=None)
+    p_var_list.set_defaults(_cmd="var list", _timeout=30.0, _handler=_stub_handler("var list"))
+
+    p_var_read = var_sub.add_parser("read", parents=[common], help="Read or watch PLC variables")
+    p_var_read.add_argument("vars", nargs="+", metavar="VAR")
+    p_var_read.add_argument("--watch", action="store_true", default=False)
+    p_var_read.add_argument("--interval", type=int, default=100)
+    p_var_read.add_argument("--duration", type=float, default=None)
+    p_var_read.add_argument("--count", type=int, default=None)
+    p_var_read.set_defaults(_cmd="var read", _timeout=30.0, _handler=_stub_handler("var read"))
+
+    p_var_write = var_sub.add_parser("write", parents=[common], help="Write PLC variables")
+    p_var_write.add_argument("assignments", nargs="+", metavar="VAR=VALUE")
+    p_var_write.add_argument("--execute", action="store_true", default=False)
+    p_var_write.set_defaults(_cmd="var write", _timeout=30.0, _handler=_stub_handler("var write"))
+
+    # logger
+    p_log = sub.add_parser("logger", parents=[common], help="Read PLC logger modules")
+    log_sub = p_log.add_subparsers(dest="_sub", metavar="SUBCOMMAND")
+    p_log_read = log_sub.add_parser("read", parents=[common], help="Read and filter logger entries")
+    p_log_read.add_argument("--module", dest="modules", action="append", default=None)
+    p_log_read.add_argument("--level", choices=["info", "warning", "error"], default=None)
+    p_log_read.add_argument("--count", type=int, default=50)
+    p_log_read.set_defaults(_cmd="logger read", _timeout=120.0, _handler=_stub_handler("logger read"))
+
+    # daemon
+    p_daemon = sub.add_parser("daemon", parents=[common], help="Manage background PVI daemon")
+    d_sub = p_daemon.add_subparsers(dest="_sub", metavar="SUBCOMMAND")
+    p_d_status = d_sub.add_parser("status", parents=[common], help="Show running daemons")
+    p_d_status.set_defaults(_cmd="daemon status", _timeout=10.0, _handler=_stub_handler("daemon status"))
+
+    p_d_stop = d_sub.add_parser("stop", parents=[common], help="Stop running daemon(s)")
+    p_d_stop.set_defaults(_cmd="daemon stop", _timeout=15.0, _handler=_stub_handler("daemon stop"))
+
+    load_extensions(sub, [common])
+    return parser
+
+
+def _normalize_globals(ns: argparse.Namespace) -> argparse.Namespace:
+    defaults: dict[str, Any] = {
+        "project": None,
+        "config": None,
+        "target": None,
+        "ip": None,
+        "pvi": None,
+        "as_json": False,
+        "timeout": getattr(ns, "_timeout", None),
+    }
+    for k, v in defaults.items():
+        if not hasattr(ns, k):
+            setattr(ns, k, v)
+    return ns
+
+
+def make_envelope(
+    *,
+    ok: bool,
+    command: str,
+    data: Any = None,
+    error: dict[str, Any] | None = None,
+    warnings: list[str] | None = None,
+) -> dict[str, Any]:
+    env: dict[str, Any] = {"ok": ok, "command": command}
+    if ok:
+        env["data"] = data if data is not None else {}
+    else:
+        env["error"] = error or {"code": "PVI_ERROR", "message": "Unknown error"}
+        if data is not None:
+            env["data"] = data
+    if warnings:
+        env["warnings"] = warnings
+    return env
+
+
+def _render_generic(obj: Any, indent: int = 0) -> list[str]:
+    pad = "  " * indent
+    if isinstance(obj, dict):
+        lines: list[str] = []
+        for k, v in obj.items():
+            if isinstance(v, (dict, list)) and v:
+                lines.append(f"{pad}{k}:")
+                lines.extend(_render_generic(v, indent + 1))
+            else:
+                lines.append(f"{pad}{k}: {v}")
+        return lines
+    if isinstance(obj, list):
+        lines = []
+        for item in obj:
+            if isinstance(item, dict):
+                lines.append(f"{pad}-")
+                lines.extend(_render_generic(item, indent + 1))
+            else:
+                lines.append(f"{pad}{item}")
+        return lines
+    return [f"{pad}{obj}"]
+
+
+def render_text(command: str, data: Any, warnings: list[str] | None = None) -> str:
+    lines: list[str] = []
+    if command == "var read" and isinstance(data, dict) and "values" in data:
+        types = data.get("types") or {}
+        for name, val in data["values"].items():
+            vt = types.get(name, "")
+            suffix = f"  ({vt})" if vt else ""
+            lines.append(f"{name} = {val}{suffix}")
+        for name, err in (data.get("errors") or {}).items():
+            lines.append(f"{name} = ERROR [{err.get('code', '')}]: {err.get('message', '')}")
+    elif command == "logger read" and isinstance(data, dict) and "entries" in data:
+        for e in data["entries"]:
+            lines.append(
+                f"{e.get('time', '')}  {e.get('severity', '')}  {e.get('module', '')}  "
+                f"{e.get('id', '')}  {e.get('text', '')}"
+            )
+    elif command == "build" and isinstance(data, dict) and "config" in data:
+        lines.append(
+            f"Build {data.get('config')} ({data.get('cpu', '')}): "
+            f"{data.get('errors', 0)} error(s), {data.get('warnings', 0)} warning(s), "
+            f"{data.get('security_risks', 0)} security risk(s) in {data.get('duration_s', 0)}s"
+        )
+        if data.get("ruc"):
+            lines.append(f"RUC: {data['ruc']}")
+        if data.get("log"):
+            lines.append(f"Log: {data['log']}")
+        for diag in data.get("diagnostics") or []:
+            lines.append(f"  {diag}")
+    else:
+        lines.extend(_render_generic(data))
+
+    for w in warnings or []:
+        lines.append(f"warning: {w}")
+    return "\n".join(lines)
+
+
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    _configure_stdio()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    wants_json = "--json" in argv
+    command = ""
+    parser = build_parser()
+
+    try:
+        ns = parser.parse_args(argv)
+        ns = _normalize_globals(ns)
+        wants_json = bool(ns.as_json)
+
+        if ns.version:
+            command = "version"
+            data = _handle_version(ns)
+            if wants_json:
+                print(json.dumps(make_envelope(ok=True, command=command, data=data), ensure_ascii=False))
+            else:
+                print(render_text(command, data))
+            return 0
+
+        handler = getattr(ns, "_handler", None)
+        command = getattr(ns, "_cmd", "")
+        if handler is None:
+            raise PlcError("USAGE", "Missing command or subcommand. Run `plc-cli --help` for usage.")
+
+        result = handler(ns)
+        if result is None:
+            # Streaming handler (e.g. --watch) already printed its own output and envelope.
+            return 0
+
+        warnings: list[str] = []
+        if isinstance(result, dict) and "_warnings" in result:
+            warnings = list(result.pop("_warnings") or [])
+        if isinstance(result, dict) and "_exit_code" in result:
+            rc = int(result.pop("_exit_code"))
+            ok_flag = rc == 0
+        else:
+            rc = 0
+            ok_flag = True
+
+        if wants_json:
+            env = make_envelope(
+                ok=ok_flag,
+                command=command,
+                data=result,
+                error=None if ok_flag else {"code": "READ_FAILED", "message": "One or more operations failed"},
+                warnings=warnings or None,
+            )
+            print(json.dumps(env, ensure_ascii=False))
+        else:
+            out = render_text(command, result, warnings or None)
+            if out:
+                print(out)
+        return rc
+
+    except PlcError as exc:
+        if wants_json:
+            env = make_envelope(ok=False, command=command, error=exc.to_dict(), data=exc.data)
+            print(json.dumps(env, ensure_ascii=False))
+        else:
+            print(f"error[{exc.code}]: {exc.message}", file=sys.stderr)
+            if exc.hint:
+                print(f"hint: {exc.hint}", file=sys.stderr)
+        return exc.exit_code
+    except KeyboardInterrupt:
+        return 130

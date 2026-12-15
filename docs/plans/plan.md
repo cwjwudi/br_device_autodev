@@ -424,7 +424,7 @@ tests/
 |---|---|---|---|
 | 0 | 基线与准备 | 完成 | `stage-00-baseline.md` |
 | 1 | 清理 | 完成 | `stage-01-prune.md` |
-| 2 | CLI 骨架 | 未开始 | `stage-02-cli-skeleton.md` |
+| 2 | CLI 骨架 | 完成 | `stage-02-cli-skeleton.md` |
 | 3 | 工程与工具链 | 未开始 | `stage-03-project-toolchain.md` |
 | 4 | 安全策略 | 未开始 | `stage-04-policy.md` |
 | 5 | build | 未开始 | `stage-05-build.md` |
