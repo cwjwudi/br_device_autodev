@@ -434,7 +434,7 @@ tests/
 | 9 | daemon | 完成 | `stage-09-daemon.md` |
 | 10 | transfer | 完成 | `stage-10-transfer.md` |
 | 11 | logger | 完成 | `stage-11-logger.md` |
-| 12 | cotrace 扩展 | 未开始 | `stage-12-cotrace.md` |
+| 12 | cotrace 扩展 | 完成 | `stage-12-cotrace.md` |
 | 13 | AS4 全流程 | 未开始 | `stage-13-as4.md` |
 | 14 | 文档 | 未开始 | `stage-14-docs.md` |
 | 15 | 总验收 | 未开始 | `stage-15-acceptance.md` |

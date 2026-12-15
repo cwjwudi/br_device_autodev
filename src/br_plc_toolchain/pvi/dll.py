@@ -63,6 +63,7 @@ PVI_ERROR_TEXTS: dict[int, str] = {
     11020: "Unable to establish ANSL communication connection",
     11021: "ANSL communication timeout",
     11022: "ANSL connection aborted/reset",
+    11033: "Variable/object does not exist on PLC",
     12002: "Object name already exists",
     12004: "Undefined object handle (LinkID)",
     12008: "Syntax error in connection description",
@@ -94,7 +95,7 @@ def pvi_error(code: int, context: str = "") -> PlcError:
     desc = PVI_ERROR_TEXTS.get(code, f"PVI error {code}")
     prefix = f"{context}: " if context else ""
     msg = f"{prefix}[{code}] {desc}"
-    if code == 4813:
+    if code in (4813, 11033):
         return PlcError("VAR_NOT_FOUND", msg)
     if code == 12050:
         return PlcError("PVI_UNREACHABLE", msg, hint="Start PviMan.exe / Pvi6Man.exe and retry")
