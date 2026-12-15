@@ -432,7 +432,7 @@ tests/
 | 7 | sim | 完成 | `stage-07-sim.md` |
 | 8 | PVI 层（进程内） | 完成 | `stage-08-pvi.md` |
 | 9 | daemon | 完成 | `stage-09-daemon.md` |
-| 10 | transfer | 未开始 | `stage-10-transfer.md` |
+| 10 | transfer | 完成 | `stage-10-transfer.md` |
 | 11 | logger | 未开始 | `stage-11-logger.md` |
 | 12 | cotrace 扩展 | 未开始 | `stage-12-cotrace.md` |
 | 13 | AS4 全流程 | 未开始 | `stage-13-as4.md` |

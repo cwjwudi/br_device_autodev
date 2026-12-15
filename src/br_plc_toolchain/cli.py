@@ -223,11 +223,20 @@ def _handle_plc_restart(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_transfer(args: argparse.Namespace) -> dict[str, Any]:
-    from br_plc_toolchain.policy import check_download_role
+    from pathlib import Path
 
-    _, _, target = _resolve_target_for_args(args, require_project=not bool(args.package))
-    check_download_role(target)
-    raise PlcError("NOT_IMPLEMENTED", "Command 'transfer' is not implemented yet")
+    from br_plc_toolchain.project import find_cpu_dir, ruc_package_path
+    from br_plc_toolchain.transfer import run_transfer
+
+    proj, cfg, target = _resolve_target_for_args(args, require_project=not bool(args.package))
+    fam = _resolve_pvi_family_for_args(args, proj)
+    if args.package:
+        ruc = Path(args.package).expanduser().resolve()
+    else:
+        assert proj is not None and cfg is not None
+        cpu = find_cpu_dir(proj.root, cfg)
+        ruc = ruc_package_path(proj.root, cfg, cpu)
+    return run_transfer(target, fam, ruc, execute=bool(args.execute), timeout=float(args.timeout or 300.0))
 
 
 def _handle_logger_read(args: argparse.Namespace) -> dict[str, Any]:
