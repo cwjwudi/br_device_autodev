@@ -428,7 +428,7 @@ tests/
 | 3 | 工程与工具链 | 完成 | `stage-03-project-toolchain.md` |
 | 4 | 安全策略 | 完成 | `stage-04-policy.md` |
 | 5 | build | 完成 | `stage-05-build.md` |
-| 6 | PVITransfer 执行器 | 未开始 | `stage-06-pvitransfer.md` |
+| 6 | PVITransfer 执行器 | 完成 | `stage-06-pvitransfer.md` |
 | 7 | sim | 未开始 | `stage-07-sim.md` |
 | 8 | PVI 层（进程内） | 未开始 | `stage-08-pvi.md` |
 | 9 | daemon | 未开始 | `stage-09-daemon.md` |
