@@ -49,6 +49,79 @@ def _stub_handler(command_name: str) -> Callable[[argparse.Namespace], dict[str,
     return _run
 
 
+def _try_load_project(args: argparse.Namespace) -> Any:
+    from br_plc_toolchain.project import load_project
+
+    try:
+        return load_project(args.project)
+    except PlcError as exc:
+        if exc.code == "PROJECT_NOT_FOUND" and args.project is None:
+            return None
+        raise
+
+
+def _resolve_target_for_args(args: argparse.Namespace, *, require_project: bool = False) -> tuple[Any, str | None, Any]:
+    from br_plc_toolchain.project import load_project, resolve_config, resolve_target
+
+    proj = load_project(args.project) if require_project else _try_load_project(args)
+    cfg = resolve_config(proj, args.config) if (proj is not None and (require_project or args.config)) else args.config
+    target = resolve_target(proj, config=cfg, cli_target=args.target, cli_ip=args.ip)
+    return proj, cfg, target
+
+
+def _handle_var_write(args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain.policy import check_write
+
+    _, _, target = _resolve_target_for_args(args)
+    pairs = [split_var_assignment(item) for item in args.assignments]
+    for name, _ in pairs:
+        check_write(target, name)
+    raise PlcError("NOT_IMPLEMENTED", "Command 'var write' is not implemented yet")
+
+
+def _handle_plc_restart(args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain.policy import check_restart
+
+    _, _, target = _resolve_target_for_args(args)
+    check_restart(target)
+    if not args.execute:
+        return {"executed": False, "target": target.ip, "mode": args.mode, "action": f"restart {args.mode}"}
+    raise PlcError("NOT_IMPLEMENTED", "Command 'plc restart' is not implemented yet")
+
+
+def _handle_transfer(args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain.policy import check_download_role
+
+    _, _, target = _resolve_target_for_args(args, require_project=not bool(args.package))
+    check_download_role(target)
+    raise PlcError("NOT_IMPLEMENTED", "Command 'transfer' is not implemented yet")
+
+
+def _handle_logger_read(args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain.policy import check_logger_module
+
+    modules = args.modules or ["$arlogsys", "$arlogusr"]
+    for m in modules:
+        check_logger_module(m)
+    raise PlcError("NOT_IMPLEMENTED", "Command 'logger read' is not implemented yet")
+
+
+def _handle_sim_start(args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain.policy import check_sim
+
+    proj, cfg, target = _resolve_target_for_args(args, require_project=True)
+    check_sim(target, proj, cfg, check_ruc_freshness=False)
+    raise PlcError("NOT_IMPLEMENTED", "Command 'sim start' is not implemented yet")
+
+
+def _handle_sim_stop(args: argparse.Namespace) -> dict[str, Any]:
+    from br_plc_toolchain.policy import check_sim
+
+    proj, cfg, target = _resolve_target_for_args(args)
+    check_sim(target, proj, cfg, check_ruc_freshness=False)
+    raise PlcError("NOT_IMPLEMENTED", "Command 'sim stop' is not implemented yet")
+
+
 def _handle_version(_args: argparse.Namespace) -> dict[str, Any]:
     from br_plc_toolchain.toolchain import discover_all
 
@@ -82,10 +155,10 @@ def build_parser() -> argparse.ArgumentParser:
     sim_sub = p_sim.add_subparsers(dest="_sub", metavar="SUBCOMMAND")
     p_sim_start = sim_sub.add_parser("start", parents=[common], help="Install and start ARsim")
     p_sim_start.add_argument("--foreground", action="store_true", default=False)
-    p_sim_start.set_defaults(_cmd="sim start", _timeout=180.0, _handler=_stub_handler("sim start"))
+    p_sim_start.set_defaults(_cmd="sim start", _timeout=180.0, _handler=_handle_sim_start)
 
     p_sim_stop = sim_sub.add_parser("stop", parents=[common], help="Stop managed ARsim")
-    p_sim_stop.set_defaults(_cmd="sim stop", _timeout=30.0, _handler=_stub_handler("sim stop"))
+    p_sim_stop.set_defaults(_cmd="sim stop", _timeout=30.0, _handler=_handle_sim_stop)
 
     p_sim_status = sim_sub.add_parser("status", parents=[common], help="Show managed ARsim status")
     p_sim_status.set_defaults(_cmd="sim status", _timeout=10.0, _handler=_stub_handler("sim status"))
@@ -94,7 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_xfer = sub.add_parser("transfer", parents=[common], help="Inspect or download RUC package")
     p_xfer.add_argument("--execute", action="store_true", default=False)
     p_xfer.add_argument("--package", default=None, help="Override RUC package zip path")
-    p_xfer.set_defaults(_cmd="transfer", _timeout=300.0, _handler=_stub_handler("transfer"))
+    p_xfer.set_defaults(_cmd="transfer", _timeout=300.0, _handler=_handle_transfer)
 
     # plc
     p_plc = sub.add_parser("plc", parents=[common], help="Query or restart PLC")
@@ -105,7 +178,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plc_restart = plc_sub.add_parser("restart", parents=[common], help="Warm or cold restart PLC")
     p_plc_restart.add_argument("mode", choices=["warm", "cold"])
     p_plc_restart.add_argument("--execute", action="store_true", default=False)
-    p_plc_restart.set_defaults(_cmd="plc restart", _timeout=120.0, _handler=_stub_handler("plc restart"))
+    p_plc_restart.set_defaults(_cmd="plc restart", _timeout=120.0, _handler=_handle_plc_restart)
 
     # var
     p_var = sub.add_parser("var", parents=[common], help="List, read, or write PLC variables")
@@ -126,7 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_var_write = var_sub.add_parser("write", parents=[common], help="Write PLC variables")
     p_var_write.add_argument("assignments", nargs="+", metavar="VAR=VALUE")
     p_var_write.add_argument("--execute", action="store_true", default=False)
-    p_var_write.set_defaults(_cmd="var write", _timeout=30.0, _handler=_stub_handler("var write"))
+    p_var_write.set_defaults(_cmd="var write", _timeout=30.0, _handler=_handle_var_write)
 
     # logger
     p_log = sub.add_parser("logger", parents=[common], help="Read PLC logger modules")
@@ -135,7 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_log_read.add_argument("--module", dest="modules", action="append", default=None)
     p_log_read.add_argument("--level", choices=["info", "warning", "error"], default=None)
     p_log_read.add_argument("--count", type=int, default=50)
-    p_log_read.set_defaults(_cmd="logger read", _timeout=120.0, _handler=_stub_handler("logger read"))
+    p_log_read.set_defaults(_cmd="logger read", _timeout=120.0, _handler=_handle_logger_read)
 
     # daemon
     p_daemon = sub.add_parser("daemon", parents=[common], help="Manage background PVI daemon")
