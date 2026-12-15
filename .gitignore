@@ -1,11 +1,5 @@
-tools/.generated/
-tools/*.log
-PrintDemo/Binaries/**/pvi_download_*.log
-config/local/*
-!config/local/.gitkeep
 var/
 Temp/
-.br-auto-dev/
 
 # Python
 __pycache__/
