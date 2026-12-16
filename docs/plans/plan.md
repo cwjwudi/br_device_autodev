@@ -437,7 +437,7 @@ tests/
 | 12 | cotrace 扩展 | 完成 | `stage-12-cotrace.md` |
 | 13 | AS4 全流程 | 完成 | `stage-13-as4.md` |
 | 14 | 文档 | 完成 | `stage-14-docs.md` |
-| 15 | 总验收 | 未开始 | `stage-15-acceptance.md` |
+| 15 | 总验收 | 完成 | `stage-15-acceptance.md` |
 
 状态只能填：未开始、进行中、完成、阻塞。
 
