@@ -6,6 +6,9 @@ B&R Automation Studio（AS4 / AS6）与 PVI 的零依赖 Windows 自动化命令
 
 - **操作系统**：Windows（x64）
 - **Python**：3.11+（64 位），运行时零第三方依赖，仅使用标准库
+  - `plc-cli.cmd` 会自动校验 64 位与 `>= 3.11`，并跳过 Microsoft Store（`WindowsApps`）stub。
+  - 查找顺序：`.data\python.txt`（可选手动配置）→ 系统全局 Python（`PATH` / `py` 启动器）→ 仓库根目录 `.venv`。
+  - 如需显式指定某个虚拟环境或 Python 路径，可手动创建 `.data\python.txt`，写入 `python.exe` 路径或 venv 目录路径（支持 `#` 注释）。
 - **B&R 工具链**：已安装 Automation Studio 6 + PVI 6，和/或 Automation Studio 4.12 + PVI 4.12
 
 检查环境与自动发现的工具链：
@@ -133,7 +136,6 @@ B&R Automation Studio（AS4 / AS6）与 PVI 的零依赖 Windows 自动化命令
 
 | 变量 | 说明 |
 |---|---|
-| `BR_PLC_PYTHON` | 覆盖 `plc-cli.cmd` 使用的 Python 解释器路径 |
 | `BR_PLC_NO_DAEMON` | 设为 `1` 时绕过 daemon，在 CLI 进程内临时执行在线 PVI 请求（调试用） |
 | `BR_PLC_DAEMON_IDLE` | daemon 空闲自动退出秒数（默认 `900`） |
 | `BR_PLC_AS4_BIN` | 覆盖 AS4 `bin-*` 目录 |
