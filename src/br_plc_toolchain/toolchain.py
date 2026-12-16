@@ -1,9 +1,11 @@
-"""B&R Automation Studio and PVI toolchain discovery."""
+"""B&R Automation Studio and PVI toolchain discovery and config caching."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,8 @@ try:
     import winreg
 except ImportError:  # pragma: no cover
     winreg = None  # type: ignore[assignment]
+
+_CONFIG_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,11 @@ class ToolchainInfo:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def toolchain_config_path() -> Path:
+    """Return `<install_root>/.data/toolchain.json`."""
+    return Path(__file__).resolve().parents[2] / ".data" / "toolchain.json"
 
 
 def _version_key(path: Path) -> tuple[tuple[int, ...], int, str]:
@@ -42,24 +51,79 @@ def _pick_best(candidates: list[Path]) -> Path | None:
     return existing[0]
 
 
-def _find_build_exe(family: int) -> Path | None:
-    env_key = f"BR_PLC_AS{family}_BIN"
-    override = os.environ.get(env_key, "").strip()
-    if override:
-        p = Path(override)
-        cand = p if p.name.lower() == "br.as.build.exe" else p / "BR.AS.Build.exe"
-        return cand if cand.is_file() else None
+def _dedup_existing_dirs(paths: list[Path]) -> list[Path]:
+    seen: set[str] = set()
+    result: list[Path] = []
+    for p in paths:
+        norm = os.path.normcase(os.path.normpath(str(p)))
+        if norm not in seen and p.is_dir():
+            seen.add(norm)
+            result.append(p)
+    return result
 
-    cands: list[Path] = []
+
+def _read_uninstall_locations(name_prefix: str) -> list[Path]:
+    if winreg is None:
+        return []
+    prefix_lower = name_prefix.lower()
+    subkeys = (
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    )
+    found: list[Path] = []
+    for hive, subkey in subkeys:
+        try:
+            with winreg.OpenKey(hive, subkey) as root_key:
+                count, _, _ = winreg.QueryInfoKey(root_key)
+                for idx in range(count):
+                    try:
+                        child_name = winreg.EnumKey(root_key, idx)
+                        with winreg.OpenKey(root_key, child_name) as item_key:
+                            disp, _ = winreg.QueryValueEx(item_key, "DisplayName")
+                            if not isinstance(disp, str) or not disp.strip().lower().startswith(prefix_lower):
+                                continue
+                            loc, _ = winreg.QueryValueEx(item_key, "InstallLocation")
+                            if isinstance(loc, str) and loc.strip():
+                                found.append(Path(loc.strip().rstrip("\\/")))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return _dedup_existing_dirs(found)
+
+
+def _find_build_exe(family: int) -> Path | None:
     if family == 6:
-        base = Path(r"C:\Program Files (x86)\BRAutomation\AS6")
-        if base.is_dir():
-            cands.extend(base.glob("bin-*/BR.AS.Build.exe"))
+        reg_roots = _read_uninstall_locations("Automation Studio 6")
+        fallback_roots = _dedup_existing_dirs(
+            [Path(r"C:\Program Files (x86)\BRAutomation"), Path(r"C:\Program Files\BRAutomation")]
+        )
+        for roots in (reg_roots, fallback_roots):
+            cands: list[Path] = []
+            for root in roots:
+                cands.extend(root.glob("AS6/bin-*/BR.AS.Build.exe"))
+                cands.extend(root.glob("bin-*/BR.AS.Build.exe"))
+            picked = _pick_best(cands)
+            if picked is not None:
+                return picked
     elif family == 4:
-        for root in (Path(r"C:\Program Files\BRAutomation4"), Path(r"C:\Program Files (x86)\BRAutomation4"), Path(r"C:\BrAutomation")):
-            if root.is_dir():
+        reg_roots = _read_uninstall_locations("Automation Studio 4")
+        fallback_roots = _dedup_existing_dirs(
+            [
+                Path(r"C:\Program Files\BRAutomation4"),
+                Path(r"C:\Program Files (x86)\BRAutomation4"),
+                Path(r"C:\BrAutomation"),
+            ]
+        )
+        for roots in (reg_roots, fallback_roots):
+            cands = []
+            for root in roots:
                 cands.extend(root.glob("AS4*/bin-*/BR.AS.Build.exe"))
-    return _pick_best(cands)
+            picked = _pick_best(cands)
+            if picked is not None:
+                return picked
+    return None
 
 
 def _read_app_path_reg(exe_name: str) -> Path | None:
@@ -80,30 +144,45 @@ def _read_app_path_reg(exe_name: str) -> Path | None:
 
 
 def _find_pvi_bin(family: int) -> Path | None:
-    env_key = f"BR_PLC_PVI{family}_BIN"
-    override = os.environ.get(env_key, "").strip()
-    if override:
-        p = Path(override)
-        return p if p.is_dir() else None
-
     exe_name = "Pvi6Man.exe" if family == 6 else "PviMan.exe"
     reg_dir = _read_app_path_reg(exe_name)
     if reg_dir is not None:
         return reg_dir
 
-    cands: list[Path] = []
     if family == 6:
-        cands.append(Path(r"C:\Program Files (x86)\BRAutomation\PVI6\Bin"))
+        reg_roots = _read_uninstall_locations("Automation Net PVI 6")
+        fallback_roots = _dedup_existing_dirs(
+            [Path(r"C:\Program Files (x86)\BRAutomation"), Path(r"C:\Program Files\BRAutomation")]
+        )
+        for roots in (reg_roots, fallback_roots):
+            cands: list[Path] = []
+            for root in roots:
+                cands.append(root / "PVI6" / "Bin")
+                cands.append(root / "Bin")
+            picked = _pick_best(cands)
+            if picked is not None:
+                return picked
     elif family == 4:
-        for root in (Path(r"C:\Program Files\BRAutomation4\PVI"), Path(r"C:\Program Files (x86)\BRAutomation4\PVI"), Path(r"C:\BrAutomation\PVI")):
-            if root.is_dir():
+        reg_roots = _read_uninstall_locations("Automation Net PVI 4")
+        fallback_roots = _dedup_existing_dirs(
+            [
+                Path(r"C:\Program Files\BRAutomation4\PVI"),
+                Path(r"C:\Program Files (x86)\BRAutomation4\PVI"),
+                Path(r"C:\BrAutomation\PVI"),
+            ]
+        )
+        for roots in (reg_roots, fallback_roots):
+            cands = []
+            for root in roots:
+                cands.extend(root.glob("PVI/V4.*/Bin"))
                 cands.extend(root.glob("V4.*/Bin"))
-    return _pick_best(cands)
+            picked = _pick_best(cands)
+            if picked is not None:
+                return picked
+    return None
 
 
-def discover_toolchain(family: int) -> ToolchainInfo:
-    if family not in (4, 6):
-        raise PlcError("USAGE", f"Unsupported toolchain family: {family}")
+def _scan_toolchain(family: int) -> ToolchainInfo:
     build_exe = _find_build_exe(family)
     pvi_bin = _find_pvi_bin(family)
     dll_name = "Pvi6Com64.dll" if family == 6 else "PviCom64.dll"
@@ -119,10 +198,121 @@ def discover_toolchain(family: int) -> ToolchainInfo:
     )
 
 
-def discover_all() -> dict[str, dict[str, Any]]:
+def _validate_cached_entry(raw: Any, family: int) -> ToolchainInfo | None:
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("family") != family:
+        return None
+
+    checks: tuple[tuple[str, bool], ...] = (
+        ("build_exe", True),
+        ("pvi_bin", False),
+        ("pvi_dll", True),
+        ("pvitransfer_exe", True),
+    )
+    parsed: dict[str, str | None] = {}
+    for key, is_file in checks:
+        val = raw.get(key)
+        if val is None:
+            parsed[key] = None
+            continue
+        if not isinstance(val, str) or not val.strip():
+            return None
+        p = Path(val)
+        ok = p.is_file() if is_file else p.is_dir()
+        if not ok:
+            return None
+        parsed[key] = val
+
+    return ToolchainInfo(
+        family=family,
+        build_exe=parsed["build_exe"],
+        pvi_bin=parsed["pvi_bin"],
+        pvi_dll=parsed["pvi_dll"],
+        pvitransfer_exe=parsed["pvitransfer_exe"],
+    )
+
+
+def _load_config(cfg_path: Path) -> dict[str, Any] | None:
+    if not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
+def _save_config(cfg_path: Path, data: dict[str, Any]) -> None:
+    try:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        fd, tmp_name = tempfile.mkstemp(dir=str(cfg_path.parent), prefix=".toolchain-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_name, cfg_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        # Non-fatal if install directory is read-only
+        pass
+
+
+def discover_toolchain(family: int, *, refresh: bool = False) -> ToolchainInfo:
+    if family not in (4, 6):
+        raise PlcError("USAGE", f"Unsupported toolchain family: {family}")
+
+    cfg_path = toolchain_config_path()
+    key = f"as{family}"
+    cfg = None if refresh else _load_config(cfg_path)
+
+    if cfg is not None:
+        cached = _validate_cached_entry(cfg.get(key), family)
+        if cached is not None:
+            return cached
+
+    # Cache missing, invalid, or refresh requested: scan and persist both families
+    as4 = _scan_toolchain(4)
+    as6 = _scan_toolchain(6)
+    if cfg is not None and not refresh:
+        # Preserve other family if it was still valid
+        other_fam = 6 if family == 4 else 4
+        other_key = f"as{other_fam}"
+        other_cached = _validate_cached_entry(cfg.get(other_key), other_fam)
+        if other_cached is not None:
+            if other_fam == 4:
+                as4 = other_cached
+            else:
+                as6 = other_cached
+
+    _save_config(
+        cfg_path,
+        {
+            "version": _CONFIG_VERSION,
+            "as4": as4.to_dict(),
+            "as6": as6.to_dict(),
+        },
+    )
+    return as4 if family == 4 else as6
+
+
+def discover_all(*, refresh: bool = False) -> dict[str, dict[str, Any]]:
+    if refresh:
+        as4 = discover_toolchain(4, refresh=True)
+        as6 = discover_toolchain(6, refresh=False)
+    else:
+        as4 = discover_toolchain(4)
+        as6 = discover_toolchain(6)
     return {
-        "as4": discover_toolchain(4).to_dict(),
-        "as6": discover_toolchain(6).to_dict(),
+        "as4": as4.to_dict(),
+        "as6": as6.to_dict(),
     }
 
 
