@@ -111,11 +111,84 @@ def run_as6() -> None:
     print(f"[as6] ALL PASSED in {time.monotonic() - t0:.1f}s")
 
 
+def run_as4() -> None:
+    proj = str(REPO_ROOT / "_AS" / "as4")
+    t0 = time.monotonic()
+    print("[as4] starting ARsim...")
+    run_json("sim", "start", "-p", proj)
+    try:
+        # 1. plc info
+        info = run_json("plc", "info", "-p", proj)
+        assert info["ok"] and info["data"]["pvi"] == 4, info
+        assert info["data"]["run_state"] == "RUN", info
+        assert info["data"]["cpu_type"] == "5APC3100.KBU2-000", info
+        assert info["data"]["ar_version"] == "J4.93", info
+        assert "SmaP11" in info["data"]["tasks"] and "LoadCtrl" in info["data"]["tasks"], info
+        print("[as4] plc info OK:", info["data"]["cpu_type"], info["data"]["ar_version"], info["data"]["run_state"])
+
+        # 2. var list
+        vlist = run_json("var", "list", "-p", proj)
+        assert "gSmaPart11Ctrl" in vlist["data"]["variables"], vlist
+        print(f"[as4] var list OK: {vlist['data']['count']} globals")
+
+        # 3. var read struct (gSmaPart11Ctrl with History[0..19], 139 leaves)
+        vread = run_json("var", "read", "gSmaPart11Ctrl", "-p", proj)
+        vals = vread["data"]["values"]
+        assert len(vals) == 139, f"expected 139 leaves, got {len(vals)}"
+        assert vals["gSmaPart11Ctrl.Enable"] is True, vals
+        assert vals["gSmaPart11Ctrl.AutoAck"] is True, vals
+        assert "gSmaPart11Ctrl.History[19].TimestampUtc" in vals, vals
+        print(f"[as4] var read gSmaPart11Ctrl OK: {len(vals)} leaves")
+
+        # 4. watch cyclic variable LoadCtrl:uiTick
+        _, wout, _ = run_cli(
+            "var", "read", "LoadCtrl:uiTick", "--watch", "--interval", "100", "--duration", "3", "-p", proj, "--json"
+        )
+        wlines = [json.loads(line) for line in wout.splitlines() if line.strip()]
+        envelope = wlines[-1]
+        assert envelope["ok"] is True and envelope["data"]["samples"] >= 10, envelope
+        uvals = [row["value"] for row in wlines[:-1]]
+        assert len(set(uvals)) >= 5, f"LoadCtrl:uiTick did not vary enough: {uvals}"
+        print(f"[as4] watch LoadCtrl:uiTick OK: {len(uvals)} samples ({len(set(uvals))} distinct)")
+
+        # 5. var write gSmaPart11Ctrl.ExtErrorId (dry-run + execute + restore)
+        dry = run_json("var", "write", "gSmaPart11Ctrl.ExtErrorId=42", "-p", proj)
+        assert dry["ok"] and dry["data"]["executed"] is False, dry
+        w1 = run_json("var", "write", "gSmaPart11Ctrl.ExtErrorId=42", "--execute", "-p", proj)
+        assert w1["ok"] and w1["data"]["results"][0]["verified"] is True, w1
+        assert w1["data"]["results"][0]["readback"] == 42, w1
+        w2 = run_json("var", "write", "gSmaPart11Ctrl.ExtErrorId=0", "--execute", "-p", proj)
+        assert w2["ok"] and w2["data"]["results"][0]["verified"] is True, w2
+        print("[as4] var write gSmaPart11Ctrl.ExtErrorId OK")
+
+        # 6. logger read
+        lg = run_json("logger", "read", "-p", proj, "--count", "10")
+        assert lg["ok"] and lg["data"]["total"] > 0, lg
+        assert lg["data"]["modules"]["$arlogsys"]["ok"] and lg["data"]["modules"]["$arlogusr"]["ok"], lg
+        print(f"[as4] logger read OK: {lg['data']['total']} entries")
+
+        # 7. transfer dry-run + execute + reconnect read
+        tdry = run_json("transfer", "-p", proj)
+        assert tdry["ok"] and tdry["data"]["executed"] is False, tdry
+        texec = run_json("transfer", "--execute", "-p", proj)
+        assert texec["ok"] and texec["data"]["executed"] is True, texec
+        assert texec["data"]["probe_after"]["cpu_type"] == "5APC3100.KBU2-000", texec
+        after_read = run_json("var", "read", "gSmaPart11Ctrl.ExtErrorId", "-p", proj)
+        assert after_read["ok"] and after_read["data"]["values"]["gSmaPart11Ctrl.ExtErrorId"] == 0, after_read
+        print("[as4] transfer + reconnect read OK")
+    finally:
+        print("[as4] stopping ARsim...")
+        run_cli("sim", "stop", "-p", proj, expect_rc=None)
+    print(f"[as4] ALL PASSED in {time.monotonic() - t0:.1f}s")
+
+
 def main() -> int:
     targets = sys.argv[1:] or ["as6"]
     for t in targets:
         if t == "as6":
             run_as6()
+        elif t == "as4":
+            run_as4()
         else:
             print(f"Unknown e2e suite: {t}", file=sys.stderr)
             return 2

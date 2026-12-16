@@ -435,7 +435,7 @@ tests/
 | 10 | transfer | 完成 | `stage-10-transfer.md` |
 | 11 | logger | 完成 | `stage-11-logger.md` |
 | 12 | cotrace 扩展 | 完成 | `stage-12-cotrace.md` |
-| 13 | AS4 全流程 | 未开始 | `stage-13-as4.md` |
+| 13 | AS4 全流程 | 完成 | `stage-13-as4.md` |
 | 14 | 文档 | 未开始 | `stage-14-docs.md` |
 | 15 | 总验收 | 未开始 | `stage-15-acceptance.md` |
 
@@ -1328,4 +1328,4 @@ src/br_plc_toolchain/ext/cotrace_agent/CoTraceAgent.var
 | 配置 | `Config1`，CPU 目录 `PC`，`LastUser.set` 里的当前配置也是 `Config1` | `Config1`、`Config2`、`cp1586`、`PC3100`；仿真用 `cp1586`，CPU 是 5APC3100.KBU2-000 |
 | 测试 IP | 127.0.0.2 | 127.0.0.3（阶段 13 时修改 `Hardware.hw`） |
 | 可用变量 | 全局结构体 `gScaleTest`，由任务 `ScaleTest` 每个周期更新 | `gSmaPart11Ctrl`（结构体，由 `SmaPart11Task` 周期写 `Enable` 和 `AutoAck`）、`gDataSQLOperate`、`guiDBHeartBeat` |
-| 预期值 | `Parameters` 初始化为 InMin=0、InMax=100、OutMin=0、OutMax=10、ClampEnable=TRUE。`Enable` 出现上升沿后：`Input=50` 时 `Output=5.0`；`Input=150` 时 `Output=10.0` 且 `Clamped=TRUE`。`CycleCount` 每个周期加 1 | 阶段 13 实测后补充 |
+| 预期值 | `Parameters` 初始化为 InMin=0、InMax=100、OutMin=0、OutMax=10、ClampEnable=TRUE。`Enable` 出现上升沿后：`Input=50` 时 `Output=5.0`；`Input=150` 时 `Output=10.0` 且 `Clamped=TRUE`。`CycleCount` 每个周期加 1 | `gSmaPart11Ctrl` 展开为 139 个叶子成员，`Enable=true`、`AutoAck=true`、`ExtErrorId=0`（可读写）；周期变化变量 `LoadCtrl:uiTick` 以 10 ms 周期在 0..99 递增 |
