@@ -43,4 +43,4 @@ description: B&R Automation Studio (AS4/AS6) and PVI zero-dependency CLI toolcha
 - **退出码 3 (`POLICY_DENIED`)**：目标角色不允许或命中内置禁写名单，切勿绕过，检查 `br-auto-dev.json` 权限配置。
 - **退出码 4 (`SIM_IP_OCCUPIED` / `BUILD_BUSY`)**：目标端口被外部进程占用或并发构建冲突；仿真应更换回环 IP（如 `127.0.0.2` / `127.0.0.3`）。
 - **退出码 5 (`PVI_UNREACHABLE` / `PVI_TIMEOUT`)**：确认 ARsim/PLC 在线且本机对应版本的 `PviMan.exe` / `Pvi6Man.exe` 正常运行（试用版 2 小时后会锁定，需用户重启）。
-- **调试 daemon 问题**：可临时设置 `$env:BR_PLC_NO_DAEMON="1"` 在进程内直连 PVI 排查。
+- **调试 daemon 问题**：可临时在 `.data/toolchain.json` 中将 `daemon.no_daemon` 设为 `true`，在进程内直连 PVI 排查。

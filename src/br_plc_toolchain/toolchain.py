@@ -18,6 +18,21 @@ except ImportError:  # pragma: no cover
     winreg = None  # type: ignore[assignment]
 
 _CONFIG_VERSION = 1
+DEFAULT_NO_DAEMON = False
+DEFAULT_DAEMON_IDLE_TIMEOUT = 900
+
+
+@dataclass(frozen=True)
+class DaemonConfig:
+    no_daemon: bool = DEFAULT_NO_DAEMON
+    idle_timeout: float = float(DEFAULT_DAEMON_IDLE_TIMEOUT)
+
+    def to_dict(self) -> dict[str, Any]:
+        idle: int | float = int(self.idle_timeout) if float(self.idle_timeout).is_integer() else float(self.idle_timeout)
+        return {
+            "no_daemon": bool(self.no_daemon),
+            "idle_timeout": idle,
+        }
 
 
 @dataclass(frozen=True)
@@ -265,17 +280,64 @@ def _save_config(cfg_path: Path, data: dict[str, Any]) -> None:
         pass
 
 
+def _parse_daemon_config(raw: Any) -> tuple[DaemonConfig, bool]:
+    """Parse `daemon` section from toolchain.json; return (config, needs_save)."""
+    if not isinstance(raw, dict):
+        return DaemonConfig(), True
+
+    needs_save = False
+    raw_no_daemon = raw.get("no_daemon")
+    if isinstance(raw_no_daemon, bool):
+        no_daemon = raw_no_daemon
+    elif raw_no_daemon in (0, 1):
+        no_daemon = bool(raw_no_daemon)
+    else:
+        no_daemon = DEFAULT_NO_DAEMON
+        needs_save = True
+
+    raw_idle = raw.get("idle_timeout")
+    if isinstance(raw_idle, (int, float)) and not isinstance(raw_idle, bool) and raw_idle > 0:
+        idle_timeout = float(raw_idle)
+    else:
+        idle_timeout = float(DEFAULT_DAEMON_IDLE_TIMEOUT)
+        needs_save = True
+
+    return DaemonConfig(no_daemon=no_daemon, idle_timeout=idle_timeout), needs_save
+
+
+def load_daemon_config() -> DaemonConfig:
+    """Load daemon settings from `<install_root>/.data/toolchain.json`."""
+    cfg_path = toolchain_config_path()
+    cfg = _load_config(cfg_path)
+    if cfg is None:
+        return DaemonConfig()
+    daemon_cfg, needs_save = _parse_daemon_config(cfg.get("daemon"))
+    if needs_save:
+        updated = dict(cfg)
+        updated["daemon"] = daemon_cfg.to_dict()
+        _save_config(cfg_path, updated)
+    return daemon_cfg
+
+
 def discover_toolchain(family: int, *, refresh: bool = False) -> ToolchainInfo:
     if family not in (4, 6):
         raise PlcError("USAGE", f"Unsupported toolchain family: {family}")
 
     cfg_path = toolchain_config_path()
     key = f"as{family}"
-    cfg = None if refresh else _load_config(cfg_path)
+    existing_cfg = _load_config(cfg_path)
+    daemon_cfg, daemon_needs_save = _parse_daemon_config(
+        existing_cfg.get("daemon") if existing_cfg is not None else None
+    )
+    cfg = None if refresh else existing_cfg
 
     if cfg is not None:
         cached = _validate_cached_entry(cfg.get(key), family)
         if cached is not None:
+            if daemon_needs_save:
+                updated = dict(cfg)
+                updated["daemon"] = daemon_cfg.to_dict()
+                _save_config(cfg_path, updated)
             return cached
 
     # Cache missing, invalid, or refresh requested: scan and persist both families
@@ -296,6 +358,7 @@ def discover_toolchain(family: int, *, refresh: bool = False) -> ToolchainInfo:
         cfg_path,
         {
             "version": _CONFIG_VERSION,
+            "daemon": daemon_cfg.to_dict(),
             "as4": as4.to_dict(),
             "as6": as6.to_dict(),
         },

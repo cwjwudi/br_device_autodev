@@ -10,6 +10,8 @@ B&R Automation Studio（AS4 / AS6）与 PVI 的零依赖 Windows 自动化命令
   - 查找顺序：`.data\python.txt`（可选手动配置）→ 系统全局 Python（`PATH` / `py` 启动器）→ 仓库根目录 `.venv`。
   - 如需显式指定某个虚拟环境或 Python 路径，可手动创建 `.data\python.txt`，写入 `python.exe` 路径或 venv 目录路径（支持 `#` 注释）。
 - **B&R 工具链**：已安装 Automation Studio 6 + PVI 6，和/或 Automation Studio 4.12 + PVI 4.12
+  - 首次运行时通过 Windows 注册表（`Uninstall` / `App Paths`）与常见默认目录自动发现，并缓存到 `.data\toolchain.json`。
+  - 若路径失效或缓存损坏会自动重新扫描，也可手动编辑 `.data\toolchain.json` 覆盖工具链路径。
 
 检查环境与自动发现的工具链：
 
@@ -126,22 +128,27 @@ B&R Automation Studio（AS4 / AS6）与 PVI 的零依赖 Windows 自动化命令
 |---|---|---|
 | `0` | 成功（含预演检查通过） | — |
 | `1` | 运行时错误 | `BUILD_FAILED`、`PVITRANSFER_FAILED`、`PVI_ERROR`、`VAR_NOT_FOUND`、`READ_FAILED` |
-| `2` | 用法、配置或环境错误 | `USAGE`、`PROJECT_NOT_FOUND`、`CONFIG_REQUIRED`、`TARGET_UNKNOWN`、`TOOLCHAIN_NOT_FOUND`、`RUC_NOT_FOUND`、`VALUE_INVALID`、`STRUCT_WRITE_UNSUPPORTED` |
+| `2` | 用法、配置或环境错误 | `USAGE`、`PYTHON_NOT_FOUND`、`PYTHON_CONFIG_INVALID`、`PROJECT_NOT_FOUND`、`CONFIG_REQUIRED`、`TARGET_UNKNOWN`、`TOOLCHAIN_NOT_FOUND`、`RUC_NOT_FOUND`、`VALUE_INVALID`、`STRUCT_WRITE_UNSUPPORTED` |
 | `3` | 安全策略拒绝 | `POLICY_DENIED` |
 | `4` | 资源占用或冲突 | `BUILD_BUSY`、`SIM_IP_OCCUPIED` |
 | `5` | 超时或目标不可达 | `PVI_UNREACHABLE`、`PVI_TIMEOUT`、`PVITRANSFER_TIMEOUT`、`SIM_START_TIMEOUT` |
 | `6` | daemon 启动或通信失败 | `DAEMON_FAILED` |
 
-## 环境变量
+## 本地配置（`.data/`）
 
-| 变量 | 说明 |
+仓库根目录下的 `.data/`（已纳入 `.gitignore`）用于存放本机环境与运行配置（不再使用 `BR_PLC_*` 环境变量）：
+
+| 文件 | 说明 |
 |---|---|
-| `BR_PLC_NO_DAEMON` | 设为 `1` 时绕过 daemon，在 CLI 进程内临时执行在线 PVI 请求（调试用） |
-| `BR_PLC_DAEMON_IDLE` | daemon 空闲自动退出秒数（默认 `900`） |
-| `BR_PLC_AS4_BIN` | 覆盖 AS4 `bin-*` 目录 |
-| `BR_PLC_AS6_BIN` | 覆盖 AS6 `bin-*` 目录 |
-| `BR_PLC_PVI4_BIN` | 覆盖 PVI4 `Bin` 目录 |
-| `BR_PLC_PVI6_BIN` | 覆盖 PVI6 `Bin` 目录 |
+| `.data\python.txt` | 可选。手动指定 `plc-cli.cmd` 使用的 `python.exe` 路径或 venv 目录（支持相对路径、`#` 注释与引号）；不配置时自动按全局 Python → `.venv` 探测 |
+| `.data\toolchain.json` | 首次运行自动生成，保存 AS4/AS6、PVI4/PVI6 路径缓存及 `daemon` 运行参数；可手动编辑覆盖，工具链路径失效时自动重新扫描（保留用户修改的 `daemon` 参数） |
+
+`.data\toolchain.json` 中的 `daemon` 配置项（首次启动自动填入默认值）：
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `daemon.no_daemon` | `false` | 设为 `true` 时绕过 daemon，在 CLI 进程内临时执行在线 PVI 请求（调试用） |
+| `daemon.idle_timeout` | `900` | daemon 空闲自动退出秒数 |
 
 ## 迁移说明
 

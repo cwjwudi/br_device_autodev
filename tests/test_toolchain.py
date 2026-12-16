@@ -9,7 +9,14 @@ from pathlib import Path
 from unittest import mock
 
 from br_plc_toolchain import toolchain
-from br_plc_toolchain.toolchain import ToolchainInfo, discover_all, discover_toolchain, toolchain_config_path
+from br_plc_toolchain.toolchain import (
+    DaemonConfig,
+    ToolchainInfo,
+    discover_all,
+    discover_toolchain,
+    load_daemon_config,
+    toolchain_config_path,
+)
 
 
 class TestToolchain(unittest.TestCase):
@@ -119,6 +126,43 @@ class TestToolchain(unittest.TestCase):
                 self.assertEqual(tc.build_exe, str(build4))
                 self.assertEqual(tc.pvi_bin, str(pvi4_bin))
                 self.assertEqual(tc.pvi_dll, str(dll4))
+
+    def test_daemon_config_defaults_migration_and_preservation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".data" / "toolchain.json"
+
+            tc4 = ToolchainInfo(4, None, None, None, None)
+            tc6 = ToolchainInfo(6, None, None, None, None)
+
+            with (
+                mock.patch("br_plc_toolchain.toolchain.toolchain_config_path", return_value=cfg_path),
+                mock.patch(
+                    "br_plc_toolchain.toolchain._scan_toolchain",
+                    side_effect=lambda fam: tc4 if fam == 4 else tc6,
+                ),
+            ):
+                # First run writes default daemon settings into .data/toolchain.json
+                discover_toolchain(6)
+                saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["daemon"], {"no_daemon": False, "idle_timeout": 900})
+                self.assertEqual(load_daemon_config(), DaemonConfig(no_daemon=False, idle_timeout=900.0))
+
+                # User modifies daemon settings; refresh must preserve them
+                saved["daemon"] = {"no_daemon": True, "idle_timeout": 120}
+                cfg_path.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+                self.assertEqual(load_daemon_config(), DaemonConfig(no_daemon=True, idle_timeout=120.0))
+
+                discover_all(refresh=True)
+                after_refresh = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(after_refresh["daemon"], {"no_daemon": True, "idle_timeout": 120})
+
+                # Legacy toolchain.json missing `daemon` gets defaults backfilled automatically
+                del after_refresh["daemon"]
+                cfg_path.write_text(json.dumps(after_refresh, indent=2), encoding="utf-8")
+                discover_toolchain(6)
+                migrated = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(migrated["daemon"], {"no_daemon": False, "idle_timeout": 900})
 
 
 if __name__ == "__main__":

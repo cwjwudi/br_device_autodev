@@ -132,9 +132,12 @@ class DaemonServer:
         self._host_factory = host_factory
         self.address = address or pipe_address(family)
         self.state_path = state_path or state_file_path(family)
-        self.idle_timeout = float(
-            idle_timeout if idle_timeout is not None else os.environ.get("BR_PLC_DAEMON_IDLE", "900")
-        )
+        if idle_timeout is not None:
+            self.idle_timeout = float(idle_timeout)
+        else:
+            from br_plc_toolchain.toolchain import load_daemon_config
+
+            self.idle_timeout = float(load_daemon_config().idle_timeout)
         self.exit_process = exit_process
         self.fingerprint = fingerprint or compute_fingerprint()
         self.authkey = os.urandom(32)

@@ -57,7 +57,7 @@ plc-cli.cmd
 plc-cli.cmd
   └─▶ cli.main()
         ├─ 解析参数、目标、PVI 家族（4 或 6）与安全策略
-        ├─ daemon.request()（若 BR_PLC_NO_DAEMON=1 则在进程内临时起 PviHost）
+        ├─ daemon.request()（若 `.data/toolchain.json` 中 `daemon.no_daemon` 为 `true` 则在进程内临时起 PviHost）
         │    ├─ 检查 %LOCALAPPDATA%\br-plc\daemon-pvi<N>.json 与代码指纹
         │    ├─ 不存在或指纹变更时加锁拉起独立 daemon 进程
         │    └─ 通过 AF_PIPE 发送 UTF-8 JSON 请求（authkey 鉴权，禁用 pickle）
@@ -72,7 +72,7 @@ plc-cli.cmd
 - **自动恢复与清理**：
   - 代码指纹（基于 `__version__` 及 `src/br_plc_toolchain/**/*.py` 的路径、大小、mtime）变化时，客户端自动关闭旧 daemon 并拉起新实例。
   - 单个 PVI 调用超过 60 s 时，daemon 返回 `PVI_TIMEOUT` 并自我标记退出，下次请求自动拉起。
-  - 无活动连接且空闲超过 `BR_PLC_DAEMON_IDLE`（默认 900 s）时，daemon 解除链接、反初始化并退出。
+  - 无活动连接且空闲超过 `.data/toolchain.json` 中的 `daemon.idle_timeout`（默认 900 s）时，daemon 解除链接、反初始化并退出。
   - 全部运行时状态（daemon 状态/日志、构建锁、ARsim 实例登记、PIL 临时目录、Logger 导出）统一存放在 `%LOCALAPPDATA%\br-plc\`，不污染工作仓库。
 
 ## 5. 如何新增一条命令

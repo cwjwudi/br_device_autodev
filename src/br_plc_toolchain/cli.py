@@ -93,8 +93,10 @@ def _resolve_pvi_family_for_args(args: argparse.Namespace, proj: Any) -> int:
 
 
 def _online_request(pvi_family: int, op: str, target: Any, args_dict: dict[str, Any], timeout: float) -> Any:
+    from br_plc_toolchain.toolchain import load_daemon_config
+
     t_dict = {"ip": target.ip, "port": target.port} if target is not None else None
-    if os.environ.get("BR_PLC_NO_DAEMON") == "1":
+    if load_daemon_config().no_daemon:
         from br_plc_toolchain.pvi.host import PviHost
 
         host = PviHost(pvi_family)
@@ -114,8 +116,10 @@ def _online_watch(
     args_dict: dict[str, Any],
     emit: Callable[[dict[str, Any]], None],
 ) -> dict[str, Any]:
+    from br_plc_toolchain.toolchain import load_daemon_config
+
     t_dict = {"ip": target.ip, "port": target.port}
-    if os.environ.get("BR_PLC_NO_DAEMON") == "1":
+    if load_daemon_config().no_daemon:
         from br_plc_toolchain.pvi.host import PviHost
 
         host = PviHost(pvi_family)
