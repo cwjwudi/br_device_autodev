@@ -12,6 +12,7 @@ EXIT_CODES: dict[str, int] = {
     "VAR_NOT_FOUND": 1,
     "READ_FAILED": 1,
     "NOT_IMPLEMENTED": 1,
+    "SIM_LOADER_EXITED": 1,
     # 2: usage, config, or environment errors
     "USAGE": 2,
     "PROJECT_NOT_FOUND": 2,

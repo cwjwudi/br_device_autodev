@@ -176,6 +176,102 @@ class TestSim(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, "SIM_IP_OCCUPIED")
                 self.assertIn("IF3 InternetAddress", ctx.exception.hint or "")
 
+    def test_sim_start_loader_exited_reports_exit_code_and_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ruc = root / "Binaries" / "Config1" / "PC" / "RUCPackage" / "RUCPackage.zip"
+            ruc.parent.mkdir(parents=True)
+            ruc.write_bytes(b"zip")
+            (root / "Physical" / "Config1" / "PC").mkdir(parents=True)
+            (root / "Physical" / "Config1" / "PC" / "Cpu.pkg").write_text("<Cpu/>", encoding="utf-8")
+            proj = ProjectInfo(root=root, apj=root / "a.apj", family="AS4", configs=("Config1",), active_config="Config1")
+            target = TargetInfo("arsim", "127.0.0.6", "arsim")
+
+            def fake_pvit_run(*args, **kwargs):
+                rt = root / "Temp" / "Simulation" / "plc-cli" / "127.0.0.6" / "runtime"
+                (rt / "ar000loader.exe").write_bytes(b"exe")
+                (rt / "Transfer").mkdir(parents=True, exist_ok=True)
+                (rt / "Transfer" / "artransfer.br").write_bytes(b"br")
+                return {"completion": "success", "log_path": "job.log", "lines": []}
+
+            fake_proc = mock.Mock(pid=54321)
+            fake_proc.poll.return_value = 42
+
+            def fake_popen(cmd, **kwargs):
+                stdout_fh = kwargs.get("stdout")
+                if stdout_fh is not None and hasattr(stdout_fh, "write"):
+                    stdout_fh.write(b"loader boot error: missing module\n")
+                    stdout_fh.flush()
+                return fake_proc
+
+            with mock.patch.object(sim, "check_sim"), mock.patch.object(
+                sim, "_read_ruc_package_info", return_value={"is_simulation": True}
+            ), mock.patch.object(sim, "is_port_listening", return_value=False), mock.patch.object(
+                sim.pvitransfer, "run", side_effect=fake_pvit_run
+            ), mock.patch.object(
+                sim.subprocess, "Popen", side_effect=fake_popen
+            ), mock.patch.object(
+                sim, "_kill_pid_tree"
+            ):
+                with self.assertRaises(PlcError) as ctx:
+                    sim.sim_start(proj, "Config1", target, timeout=180.0)
+
+            exc = ctx.exception
+            self.assertEqual(exc.code, "SIM_LOADER_EXITED")
+            self.assertEqual(exc.exit_code, 1)
+            self.assertIn("code 42", exc.message)
+            self.assertNotIn("within 180", exc.message)
+            assert exc.data is not None
+            self.assertEqual(exc.data["exit_code"], 42)
+            self.assertIn("elapsed_s", exc.data)
+            self.assertIn("ar000loader.exe", exc.data["runtime_files"])
+            self.assertIn("Transfer/artransfer.br", exc.data["runtime_files"])
+            self.assertIn("loader boot error: missing module", exc.data["loader_log_tail"])
+
+    def test_sim_start_timeout_reports_elapsed_and_runtime_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ruc = root / "Binaries" / "Config1" / "PC" / "RUCPackage" / "RUCPackage.zip"
+            ruc.parent.mkdir(parents=True)
+            ruc.write_bytes(b"zip")
+            (root / "Physical" / "Config1" / "PC").mkdir(parents=True)
+            (root / "Physical" / "Config1" / "PC" / "Cpu.pkg").write_text("<Cpu/>", encoding="utf-8")
+            proj = ProjectInfo(root=root, apj=root / "a.apj", family="AS6", configs=("Config1",), active_config="Config1")
+            target = TargetInfo("arsim", "127.0.0.8", "arsim")
+
+            def fake_pvit_run(*args, **kwargs):
+                rt = root / "Temp" / "Simulation" / "plc-cli" / "127.0.0.8" / "runtime"
+                (rt / "ar000loader.exe").write_bytes(b"exe")
+                return {"completion": "success", "log_path": "job.log", "lines": []}
+
+            fake_proc = mock.Mock(pid=65432)
+            fake_proc.poll.return_value = None
+            clock = iter([100.0, 281.0, 281.0])
+
+            with mock.patch.object(sim, "check_sim"), mock.patch.object(
+                sim, "_read_ruc_package_info", return_value={"is_simulation": True}
+            ), mock.patch.object(sim, "is_port_listening", return_value=False), mock.patch.object(
+                sim.pvitransfer, "run", side_effect=fake_pvit_run
+            ), mock.patch.object(
+                sim.subprocess, "Popen", return_value=fake_proc
+            ), mock.patch.object(
+                sim, "_kill_pid_tree"
+            ), mock.patch.object(
+                sim.time, "monotonic", side_effect=lambda: next(clock)
+            ):
+                with self.assertRaises(PlcError) as ctx:
+                    sim.sim_start(proj, "Config1", target, timeout=180.0)
+
+            exc = ctx.exception
+            self.assertEqual(exc.code, "SIM_START_TIMEOUT")
+            self.assertEqual(exc.exit_code, 5)
+            self.assertIn("within 180.0s", exc.message)
+            self.assertIn("elapsed 181.0s", exc.message)
+            assert exc.data is not None
+            self.assertNotIn("exit_code", exc.data)
+            self.assertEqual(exc.data["elapsed_s"], 181.0)
+            self.assertIn("ar000loader.exe", exc.data["runtime_files"])
+
 
 if __name__ == "__main__":
     unittest.main()

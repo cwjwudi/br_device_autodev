@@ -120,15 +120,50 @@ def _is_owned_alive(rec: dict[str, Any], image_fn=query_process_image) -> tuple[
     return norm_exe(actual) == norm_exe(exe), actual
 
 
+def _read_file_tail(path: Path, max_lines: int = 20) -> list[str]:
+    if not path.is_file():
+        return []
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()[-max_lines:]
+    except OSError:
+        return []
+
+
 def _read_ar000_log_tail(runtime_dir: Path, max_lines: int = 20) -> list[str]:
     for rel in ("AR000log.txt", "ar000log.txt", r"USER\AR000log.txt"):
-        p = runtime_dir / rel
-        if p.is_file():
-            try:
-                return p.read_text(encoding="utf-8", errors="replace").splitlines()[-max_lines:]
-            except OSError:
-                continue
+        tail = _read_file_tail(runtime_dir / rel, max_lines=max_lines)
+        if tail:
+            return tail
     return []
+
+
+def _summarize_runtime_dir(runtime_dir: Path, max_entries: int = 30) -> list[str]:
+    if not runtime_dir.is_dir():
+        return []
+    entries: list[str] = []
+    try:
+        top_items = sorted(runtime_dir.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return []
+    for item in top_items:
+        if item.is_dir():
+            try:
+                children = sorted(item.iterdir(), key=lambda p: p.name.lower())
+            except OSError:
+                entries.append(f"{item.name}/")
+                continue
+            if not children:
+                entries.append(f"{item.name}/")
+            else:
+                for child in children:
+                    suffix = "/" if child.is_dir() else ""
+                    entries.append(f"{item.name}/{child.name}{suffix}")
+        else:
+            entries.append(item.name)
+    if len(entries) > max_entries:
+        extra = len(entries) - max_entries
+        return entries[:max_entries] + [f"... (+{extra} more)"]
+    return entries
 
 
 def sim_stop(
@@ -275,46 +310,74 @@ def sim_start(
     if project.family == "AS6":
         cmd.append(f"-simulationIP={target.ip}")
     warnings: list[str] = []
+    loader_log_path = runtime_dir / "loader.log"
     flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+    log_fh = open(loader_log_path, "wb")
     try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(runtime_dir),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-            creationflags=flags,
-        )
-    except OSError:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(runtime_dir),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-            creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
-        )
-        warnings.append("ARsim started without CREATE_BREAKAWAY_FROM_JOB; it follows the current shell")
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(runtime_dir),
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                close_fds=True,
+                creationflags=flags,
+            )
+        except OSError:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(runtime_dir),
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                close_fds=True,
+                creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+            )
+            warnings.append("ARsim started without CREATE_BREAKAWAY_FROM_JOB; it follows the current shell")
+    finally:
+        log_fh.close()
 
-    deadline = time.monotonic() + max(timeout, 10.0)
+    t_start = time.monotonic()
+    deadline = t_start + max(timeout, 10.0)
     ready = False
+    exit_code: int | None = None
     while time.monotonic() < deadline:
         if is_port_listening(target.ip, target.port, 0.5):
             ready = True
             break
-        if proc.poll() is not None:
+        rc = proc.poll()
+        if rc is not None:
+            exit_code = rc
             break
         time.sleep(0.5)
+    elapsed = time.monotonic() - t_start
 
     if not ready:
+        if exit_code is None:
+            exit_code = proc.poll()
         _kill_pid_tree(proc.pid)
         tail = _read_ar000_log_tail(runtime_dir)
+        loader_tail = _read_file_tail(loader_log_path)
+        runtime_files = _summarize_runtime_dir(runtime_dir)
+        diag_data: dict[str, Any] = {
+            "elapsed_s": round(elapsed, 2),
+            "log_tail": tail,
+            "loader_log": str(loader_log_path),
+            "loader_log_tail": loader_tail,
+            "runtime_files": runtime_files,
+        }
+        if exit_code is not None:
+            diag_data["exit_code"] = exit_code
+            raise PlcError(
+                "SIM_LOADER_EXITED",
+                f"ar000loader exited with code {exit_code} after {elapsed:.1f}s (never listened on {target.ip}:{target.port})",
+                data=diag_data,
+            )
         raise PlcError(
             "SIM_START_TIMEOUT",
-            f"ARsim did not listen on {target.ip}:{target.port} within {timeout}s",
-            data={"log_tail": tail},
+            f"ARsim did not listen on {target.ip}:{target.port} within {timeout}s (elapsed {elapsed:.1f}s)",
+            data=diag_data,
         )
 
     rec = {

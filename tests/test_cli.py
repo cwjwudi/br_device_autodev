@@ -39,10 +39,11 @@ class TestCliSkeleton(unittest.TestCase):
         self.assertEqual(ns1.ip, "127.0.0.2")
         self.assertEqual(ns2.ip, "127.0.0.2")
 
-        ns_build = p.parse_args(["build", "-p", "C:/proj", "--as-version", "4.10", "--sim", "--ruc"])
+        ns_build = p.parse_args(["build", "-p", "C:/proj", "--as-version", "4.10", "--sim", "--ruc", "--wait-lock", "300"])
         self.assertEqual(ns_build.as_version, "4.10")
         self.assertTrue(ns_build.sim)
         self.assertTrue(ns_build.ruc)
+        self.assertEqual(ns_build.wait_lock, 300.0)
 
     def test_bogus_command_exit_2(self) -> None:
         rc, _, err = self._run(["bogus"])
@@ -70,6 +71,7 @@ class TestCliSkeleton(unittest.TestCase):
     def test_error_exit_code_mapping(self) -> None:
         expected = {
             "BUILD_FAILED": 1,
+            "SIM_LOADER_EXITED": 1,
             "NOT_IMPLEMENTED": 1,
             "USAGE": 2,
             "PROJECT_NOT_FOUND": 2,

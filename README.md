@@ -66,7 +66,7 @@ B&R Automation Studio（AS4 / AS6）与 PVI 的零依赖 Windows 自动化命令
 
 | 命令 | 说明 | 默认超时 |
 |---|---|---|
-| `build [--rebuild] [--ruc] [--sim]` | 调用 `BR.AS.Build.exe` 构建工程（带全局锁、AS6 511 自动补救） | 900 s |
+| `build [--rebuild] [--ruc] [--sim] [--wait-lock S]` | 调用 `BR.AS.Build.exe` 构建工程（带全局锁、AS6 511 自动补救） | 900 s |
 | `sim start [--foreground]` | 用 RUC 包安装并启动 ARsim，等待 `<ip>:11169` 就绪 | 180 s |
 | `sim stop` | 停止由 `plc-cli` 启动且匹配目标 IP 的 ARsim | 30 s |
 | `sim status` | 列出 `plc-cli` 记录的 ARsim 实例并清理失效记录 | 10 s |
@@ -127,7 +127,7 @@ B&R Automation Studio（AS4 / AS6）与 PVI 的零依赖 Windows 自动化命令
 | 退出码 | 含义 | 典型错误码 |
 |---|---|---|
 | `0` | 成功（含预演检查通过） | — |
-| `1` | 运行时错误 | `BUILD_FAILED`、`PVITRANSFER_FAILED`、`PVI_ERROR`、`VAR_NOT_FOUND`、`READ_FAILED` |
+| `1` | 运行时错误 | `BUILD_FAILED`、`PVITRANSFER_FAILED`、`PVI_ERROR`、`VAR_NOT_FOUND`、`READ_FAILED`、`SIM_LOADER_EXITED` |
 | `2` | 用法、配置或环境错误 | `USAGE`、`PYTHON_NOT_FOUND`、`PYTHON_CONFIG_INVALID`、`PROJECT_NOT_FOUND`、`CONFIG_REQUIRED`、`TARGET_UNKNOWN`、`TOOLCHAIN_NOT_FOUND`、`RUC_NOT_FOUND`、`VALUE_INVALID`、`STRUCT_WRITE_UNSUPPORTED` |
 | `3` | 安全策略拒绝 | `POLICY_DENIED` |
 | `4` | 资源占用或冲突 | `BUILD_BUSY`、`SIM_IP_OCCUPIED` |

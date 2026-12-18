@@ -84,6 +84,7 @@ def _handle_build(args: argparse.Namespace) -> dict[str, Any]:
         sim=bool(args.sim),
         as_version=args.as_version,
         timeout=float(args.timeout or 900.0),
+        wait_lock=args.wait_lock,
     )
 
 
@@ -309,6 +310,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--ruc", action="store_true", default=False)
     p_build.add_argument("--sim", action="store_true", default=False)
     p_build.add_argument("--as-version", default=None, help="Override Automation Studio version (e.g. 4.10, 4.12)")
+    p_build.add_argument(
+        "--wait-lock",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Seconds to wait for the global build lock (default: min(timeout, 60))",
+    )
     p_build.set_defaults(_cmd="build", _timeout=900.0, _handler=_handle_build)
 
     # sim

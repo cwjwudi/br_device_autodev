@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import json
 import locale
 import msvcrt
 import os
@@ -11,6 +13,7 @@ import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -30,21 +33,118 @@ _RUC_CALL_RE = re.compile(
 _OUT_OPT_RE = re.compile(r'(?:^|\s)-o\s+(?:"([^"]+)"|(\S+))')
 
 
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
+_ERROR_ACCESS_DENIED = 5
+
+
 def state_dir() -> Path:
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "br-plc"
     base.mkdir(parents=True, exist_ok=True)
     return base
 
 
+def _is_pid_alive(pid: int) -> bool | None:
+    if pid <= 0:
+        return False
+    if not hasattr(ctypes, "WinDLL"):
+        return None
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        err = ctypes.get_last_error()
+        return True if err == _ERROR_ACCESS_DENIED else False
+    try:
+        exit_code = ctypes.c_ulong(0)
+        if k32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return exit_code.value == _STILL_ACTIVE
+        return True
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _read_lock_owner(meta_path: Path) -> dict[str, Any] | None:
+    if not meta_path.is_file():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _write_lock_owner(meta_path: Path, meta: dict[str, Any]) -> None:
+    try:
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _build_busy_error(lock_path: Path, meta_path: Path, *, waited: float, wait_timeout: float) -> PlcError:
+    holder = _read_lock_owner(meta_path)
+    holder_data: dict[str, Any] | None = dict(holder) if holder else None
+    pid_alive: bool | None = None
+
+    if holder_data is not None:
+        raw_pid = holder_data.get("pid")
+        if isinstance(raw_pid, int) and not isinstance(raw_pid, bool):
+            pid_alive = _is_pid_alive(raw_pid)
+            holder_data["pid_alive"] = pid_alive
+        parts: list[str] = []
+        if raw_pid is not None:
+            pid_text = f"pid={raw_pid}"
+            if pid_alive is False:
+                pid_text += " (not running)"
+            parts.append(pid_text)
+        if holder_data.get("project"):
+            parts.append(f"project={holder_data['project']}")
+        if holder_data.get("config"):
+            parts.append(f"config={holder_data['config']}")
+        if holder_data.get("started"):
+            parts.append(f"started={holder_data['started']}")
+        detail = ", ".join(parts) if parts else "holder info incomplete"
+        message = f"Another build is currently in progress ({detail}); waited {waited:.1f}s"
+    else:
+        message = f"Another build is currently in progress (holder info unavailable); waited {waited:.1f}s"
+
+    if pid_alive is False:
+        hint = (
+            "Recorded holder PID is no longer running (metadata may be stale or lock is held by another process); "
+            "retry or pass --wait-lock <seconds>"
+        )
+    else:
+        hint = "Wait for the other build to finish, or pass --wait-lock <seconds> to wait longer"
+
+    return PlcError(
+        "BUILD_BUSY",
+        message,
+        hint=hint,
+        data={
+            "lock_path": str(lock_path),
+            "waited_s": round(waited, 2),
+            "wait_timeout_s": wait_timeout,
+            "holder": holder_data,
+        },
+    )
+
+
 @contextlib.contextmanager
-def build_lock(timeout: float = 60.0) -> Iterator[None]:
-    lock_path = state_dir() / "build.lock"
+def build_lock(
+    timeout: float = 60.0,
+    *,
+    owner: dict[str, Any] | None = None,
+) -> Iterator[None]:
+    sdir = state_dir()
+    lock_path = sdir / "build.lock"
+    meta_path = sdir / "build.lock.json"
     fh = open(lock_path, "a+b")
     fh.seek(0)
     if fh.tell() == 0 and lock_path.stat().st_size == 0:
         fh.write(b"0")
         fh.flush()
-    deadline = time.monotonic() + max(timeout, 0.1)
+    t0 = time.monotonic()
+    wait_timeout = max(float(timeout), 0.0)
+    deadline = t0 + wait_timeout
     locked = False
     try:
         while True:
@@ -54,12 +154,32 @@ def build_lock(timeout: float = 60.0) -> Iterator[None]:
                 locked = True
                 break
             except OSError:
-                if time.monotonic() >= deadline:
-                    raise PlcError("BUILD_BUSY", "Another build is currently in progress", hint="Wait and retry")
-                time.sleep(0.25)
+                now = time.monotonic()
+                if now >= deadline:
+                    raise _build_busy_error(
+                        lock_path,
+                        meta_path,
+                        waited=now - t0,
+                        wait_timeout=wait_timeout,
+                    )
+                time.sleep(min(0.25, deadline - now))
+
+        meta: dict[str, Any] = {
+            "pid": os.getpid(),
+            "started": datetime.now(timezone.utc).isoformat(),
+        }
+        if owner:
+            for k, v in owner.items():
+                if v is not None:
+                    meta[k] = v
+        _write_lock_owner(meta_path, meta)
         yield
     finally:
         if locked:
+            try:
+                meta_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             try:
                 fh.seek(0)
                 msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
@@ -228,7 +348,10 @@ def run_build(
     sim: bool = False,
     as_version: str | None = None,
     timeout: float = 900.0,
+    wait_lock: float | None = None,
 ) -> dict[str, Any]:
+    if wait_lock is not None and wait_lock < 0:
+        raise PlcError("USAGE", "--wait-lock must be >= 0")
     cfg_as_ver = project.raw_config.get("as_version")
     if cfg_as_ver is not None and not isinstance(cfg_as_ver, str):
         raise PlcError(
@@ -250,8 +373,9 @@ def run_build(
     if ruc:
         cmd.append("-buildRUCPackage")
 
+    lock_timeout = min(timeout, 60.0) if wait_lock is None else float(wait_lock)
     t0 = time.monotonic()
-    with build_lock(timeout=min(timeout, 60.0)):
+    with build_lock(timeout=lock_timeout, owner={"project": str(project.root), "config": config}):
         rc, output, timed_out = _run_process(cmd, cwd=project.root, timeout=timeout)
 
     log_dir = project.root / "Temp" / "plc-cli"

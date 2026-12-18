@@ -19,10 +19,10 @@
 ### `build`
 
 ```powershell
-.\plc-cli.cmd build [-p PATH] [--config NAME] [--rebuild] [--ruc] [--sim]
+.\plc-cli.cmd build [-p PATH] [--config NAME] [--rebuild] [--ruc] [--sim] [--as-version VER] [--wait-lock SECONDS]
 ```
 
-- 默认超时：900 s。
+- 默认超时：900 s；`--wait-lock` 控制等待全局构建锁的秒数（默认 `min(timeout, 60)`），锁被占用时返回 `BUILD_BUSY` 及持有者信息（PID、工程、配置、开始时间）。
 - 取全局构建锁后执行 `BR.AS.Build.exe`，AS6 下打 RUC 包遇到 `error 511` 自动补救。
 - 返回：`config`、`cpu`、`errors`、`warnings`、`security_risks`、`diagnostics`（最多 50 行）、`log`、`ruc`（`--ruc` 时）、`duration_s`。
 
