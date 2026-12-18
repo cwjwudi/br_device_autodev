@@ -112,6 +112,70 @@ class TestSim(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, "USAGE")
                 self.assertEqual(run.call_count, 2)
 
+    def test_sim_start_passes_simulation_ip_only_for_as6(self) -> None:
+        for family, ip, expect_flag in (("AS4", "127.0.0.5", False), ("AS6", "127.0.0.7", True)):
+            with self.subTest(family=family), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                state_dir = root / "state"
+                state_dir.mkdir()
+                ruc = root / "Binaries" / "Config1" / "PC" / "RUCPackage" / "RUCPackage.zip"
+                ruc.parent.mkdir(parents=True)
+                ruc.write_bytes(b"zip")
+                (root / "Physical" / "Config1" / "PC").mkdir(parents=True)
+                (root / "Physical" / "Config1" / "PC" / "Cpu.pkg").write_text("<Cpu/>", encoding="utf-8")
+                proj = ProjectInfo(root=root, apj=root / "a.apj", family=family, configs=("Config1",), active_config="Config1")
+                target = TargetInfo("arsim", ip, "arsim")
+
+                def fake_pvit_run(*args, **kwargs):
+                    loader = root / "Temp" / "Simulation" / "plc-cli" / ip / "runtime" / "ar000loader.exe"
+                    loader.write_bytes(b"exe")
+                    return {"completion": "success", "log_path": "job.log", "lines": []}
+
+                fake_proc = mock.Mock(pid=12345)
+                fake_proc.poll.return_value = None
+                listen_states = iter([False, True])
+
+                with mock.patch.object(sim, "check_sim"), mock.patch.object(
+                    sim, "_read_ruc_package_info", return_value={"is_simulation": True}
+                ), mock.patch.object(
+                    sim, "is_port_listening", side_effect=lambda *a, **k: next(listen_states)
+                ), mock.patch.object(
+                    sim.pvitransfer, "run", side_effect=fake_pvit_run
+                ), mock.patch.object(
+                    sim.subprocess, "Popen", return_value=fake_proc
+                ) as popen, mock.patch.object(
+                    sim, "record_path_for", return_value=state_dir / f"{ip}.json"
+                ):
+                    sim.sim_start(proj, "Config1", target)
+
+                cmd = popen.call_args.args[0]
+                self.assertIn("-s", cmd)
+                if expect_flag:
+                    self.assertIn(f"-simulationIP={ip}", cmd)
+                else:
+                    self.assertFalse(any(a.startswith("-simulationIP=") for a in cmd), cmd)
+
+    def test_sim_start_occupied_port_hint_for_as4(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ruc = root / "Binaries" / "Config1" / "PC" / "RUCPackage" / "RUCPackage.zip"
+            ruc.parent.mkdir(parents=True)
+            ruc.write_bytes(b"zip")
+            (root / "Physical" / "Config1" / "PC").mkdir(parents=True)
+            (root / "Physical" / "Config1" / "PC" / "Cpu.pkg").write_text("<Cpu/>", encoding="utf-8")
+            proj = ProjectInfo(root=root, apj=root / "a.apj", family="AS4", configs=("Config1",), active_config="Config1")
+            target = TargetInfo("arsim", "127.0.0.1", "arsim")
+
+            with mock.patch.object(sim, "check_sim"), mock.patch.object(
+                sim, "_read_ruc_package_info", return_value={"is_simulation": True}
+            ), mock.patch.object(sim, "is_port_listening", return_value=True), mock.patch.object(
+                sim, "_load_record", return_value=None
+            ):
+                with self.assertRaises(PlcError) as ctx:
+                    sim.sim_start(proj, "Config1", target)
+                self.assertEqual(ctx.exception.code, "SIM_IP_OCCUPIED")
+                self.assertIn("IF3 InternetAddress", ctx.exception.hint or "")
+
 
 if __name__ == "__main__":
     unittest.main()

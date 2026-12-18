@@ -10,6 +10,22 @@ from br_plc_toolchain.errors import PlcError
 from br_plc_toolchain.project import ProjectInfo, TargetInfo, hardware_hw_path, is_loopback_ip, read_simulation_ip
 
 BUILTIN_FORBIDDEN = ("*safety*", "*safeio*", "*physicalio*", "*iomap*", "iomodule:*")
+# PC_any.hwx maps OrderNumber="PC" to AR000 HardwareID="1A4000.00".
+_ARSIM_CPU_ALIASES: dict[str, set[str]] = {
+    "pc": {"1a4000.00"},
+    "1a4000.00": {"pc"},
+}
+
+
+def _cpu_matches(probe_cpu: str, pkg_cpus: list[str], *, allow_arsim_aliases: bool = False) -> bool:
+    target = probe_cpu.lower()
+    for cpu in pkg_cpus:
+        cand = cpu.lower()
+        if target == cand:
+            return True
+        if allow_arsim_aliases and target in _ARSIM_CPU_ALIASES.get(cand, ()):
+            return True
+    return False
 
 
 def _deny(msg: str, hint: str | None = None) -> None:
@@ -60,7 +76,7 @@ def check_download(target: TargetInfo, package_info: dict[str, Any], probe: dict
     warnings: list[str] = []
     probe_cpu = str(probe.get("cpu_type") or "").strip()
     pkg_cpus = [str(package_info.get(k) or "").strip() for k in ("order_number", "compatible_cpu_code") if str(package_info.get(k) or "").strip()]
-    if probe_cpu and pkg_cpus and not any(probe_cpu.lower() == c.lower() for c in pkg_cpus):
+    if probe_cpu and pkg_cpus and not _cpu_matches(probe_cpu, pkg_cpus, allow_arsim_aliases=(sim_pkg and target.role == "arsim")):
         msg = f"CPU mismatch: target={probe_cpu}, package={pkg_cpus}"
         warnings.append(msg) if target.role == "arsim" else _deny(msg)
 

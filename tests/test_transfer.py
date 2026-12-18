@@ -39,9 +39,12 @@ class TestTransfer(unittest.TestCase):
         prod = TargetInfo("prod", "10.0.0.6", "production", allow_download=True)
         unknown = TargetInfo("u", "192.0.2.10", "unknown")
 
-        # arsim accepts sim pkg (warns on mismatch)
+        # arsim accepts PC_any sim pkg without CPU mismatch warning (PC <-> 1A4000.00)
         warns = check_download(arsim, as6_sim, {"cpu_type": "1A4000.00", "ar_version": "6.7.8"})
-        self.assertEqual(len(warns), 1)  # PC vs 1A4000.00
+        self.assertEqual(warns, [])
+        # arsim still warns on a real CPU mismatch
+        warns_mismatch = check_download(arsim, as6_sim, {"cpu_type": "5APC3100.KBU2-000", "ar_version": "6.7.8"})
+        self.assertEqual(len(warns_mismatch), 1)
 
         # arsim rejects real pkg
         with self.assertRaises(PlcError) as c1:

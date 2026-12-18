@@ -105,6 +105,15 @@ def run_as6() -> None:
         after_cc = run_json("var", "read", "gScaleTest.CycleCount", "-p", proj)["data"]["values"]["gScaleTest.CycleCount"]
         assert after_cc < before_cc, f"CycleCount did not reset: before={before_cc}, after={after_cc}"
         print(f"[as6] warm restart OK (CycleCount {before_cc} -> {after_cc})")
+
+        # 11. transfer dry-run + execute (PC_any on AS6 must not emit CPU mismatch warning)
+        tdry = run_json("transfer", "-p", proj)
+        assert tdry["ok"] and tdry["data"]["executed"] is False, tdry
+        assert not tdry.get("warnings"), f"unexpected warnings on as6 PC_any transfer dry-run: {tdry.get('warnings')}"
+        texec = run_json("transfer", "--execute", "-p", proj)
+        assert texec["ok"] and texec["data"]["executed"] is True, texec
+        assert not texec.get("warnings"), f"unexpected warnings on as6 PC_any transfer execute: {texec.get('warnings')}"
+        print("[as6] transfer OK (no CPU mismatch warnings)")
     finally:
         print("[as6] stopping ARsim...")
         run_cli("sim", "stop", "-p", proj, expect_rc=None)
@@ -256,9 +265,11 @@ def run_as410() -> None:
         tdry = run_json("transfer", "-p", proj)
         assert tdry["ok"] and tdry["data"]["executed"] is False, tdry
         assert tdry["data"]["package_info"]["ar_version"] == "B4.91", tdry
+        assert not tdry.get("warnings"), f"unexpected warnings on as410 PC_any transfer dry-run: {tdry.get('warnings')}"
         texec = run_json("transfer", "--execute", "-p", proj)
         assert texec["ok"] and texec["data"]["executed"] is True, texec
         assert texec["data"]["probe_after"]["ar_version"] == "B4.91", texec
+        assert not texec.get("warnings"), f"unexpected warnings on as410 PC_any transfer execute: {texec.get('warnings')}"
         run_json("var", "write", "gAs410Test.Enable=true", "gAs410Test.Input=30", "--execute", "-p", proj)
         time.sleep(0.5)
         out = run_json("var", "read", "gAs410Test.Output", "-p", proj)["data"]["values"]["gAs410Test.Output"]
@@ -276,18 +287,71 @@ def run_as410() -> None:
     print(f"[as410] ALL PASSED in {time.monotonic() - t0:.1f}s")
 
 
+def _run_sim_matrix_case(name: str, expected_ip: str, expected_cpu: str, expected_ar: str, expected_pvi: int) -> None:
+    proj = str(REPO_ROOT / "_AS" / name)
+    t0 = time.monotonic()
+    print(f"[{name}] building (--sim --ruc)...")
+    bld = run_json("build", "--sim", "--ruc", "-p", proj)
+    assert bld["ok"], bld
+    print(f"[{name}] starting ARsim...")
+    run_json("sim", "start", "-p", proj)
+    try:
+        info = run_json("plc", "info", "-p", proj)
+        assert info["ok"] and info["data"]["pvi"] == expected_pvi, info
+        assert info["data"]["ip"] == expected_ip and info["data"]["role"] == "arsim", info
+        assert info["data"]["run_state"] == "RUN", info
+        assert info["data"]["cpu_type"] == expected_cpu, info
+        assert info["data"]["ar_version"] == expected_ar, info
+        print(f"[{name}] plc info OK: {info['data']['ip']} {info['data']['cpu_type']} {info['data']['ar_version']}")
+
+        tdry = run_json("transfer", "-p", proj)
+        assert tdry["ok"] and tdry["data"]["executed"] is False, tdry
+        assert not tdry.get("warnings"), f"unexpected warnings on {name} transfer dry-run: {tdry.get('warnings')}"
+        texec = run_json("transfer", "--execute", "-p", proj)
+        assert texec["ok"] and texec["data"]["executed"] is True, texec
+        assert texec["data"]["probe_after"]["cpu_type"] == expected_cpu, texec
+        assert not texec.get("warnings"), f"unexpected warnings on {name} transfer execute: {texec.get('warnings')}"
+        print(f"[{name}] transfer OK (no warnings)")
+    finally:
+        print(f"[{name}] stopping ARsim...")
+        run_cli("sim", "stop", "-p", proj, expect_rc=None)
+    print(f"[{name}] ALL PASSED in {time.monotonic() - t0:.1f}s")
+
+
+def run_as412_pc() -> None:
+    _run_sim_matrix_case("as412_pc", "127.0.0.5", "1A4000.00", "J4.93", 4)
+
+
+def run_as410_1586() -> None:
+    _run_sim_matrix_case("as410_1586", "127.0.0.6", "X20CP1586", "B4.91", 4)
+
+
+def run_as6_1686() -> None:
+    _run_sim_matrix_case("as6_1686", "127.0.0.7", "X20CP1686X", "6.7.8", 6)
+
+
 def main() -> int:
-    targets = sys.argv[1:] or ["as6"]
-    for t in targets:
-        if t == "as6":
-            run_as6()
-        elif t == "as4":
-            run_as4()
-        elif t == "as410":
-            run_as410()
+    suites = {
+        "as6": run_as6,
+        "as4": run_as4,
+        "as410": run_as410,
+        "as412_pc": run_as412_pc,
+        "as410_1586": run_as410_1586,
+        "as6_1686": run_as6_1686,
+    }
+    raw_targets = sys.argv[1:] or ["as6"]
+    targets: list[str] = []
+    for t in raw_targets:
+        if t == "matrix":
+            targets.extend(["as410", "as410_1586", "as412_pc", "as4", "as6", "as6_1686"])
         else:
+            targets.append(t)
+    for t in targets:
+        fn = suites.get(t)
+        if fn is None:
             print(f"Unknown e2e suite: {t}", file=sys.stderr)
             return 2
+        fn()
     return 0
 
 

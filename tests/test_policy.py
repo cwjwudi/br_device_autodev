@@ -97,6 +97,31 @@ class TestPolicy(unittest.TestCase):
         self._assert_denied(check_download, test_no, real_pkg, probe_ok)
         self._assert_denied(check_download, prod, real_pkg, probe_ok)
 
+    def test_pc_any_arsim_download_cpu_alias(self) -> None:
+        arsim = TargetInfo("a", "127.0.0.5", "arsim")
+        test_ok = TargetInfo("t", "10.0.0.1", "test", allow_download=True)
+
+        # PC_any simulation package + ARsim HardwareID 1A4000.00 -> no CPU mismatch warning
+        for ar_ver in ("B4.91", "J4.93", "6.7.8"):
+            pc_sim = {"cpu_type": "AR000", "order_number": "PC", "compatible_cpu_code": "", "runtime_type": "AR Simulation", "ar_version": ar_ver}
+            probe_pc = {"cpu_type": "1A4000.00", "ar_version": ar_ver}
+            self.assertEqual(check_download(arsim, pc_sim, probe_pc), [])
+
+        # Real cross-CPU mismatch on ARsim still produces a warning
+        plc_sim = {"cpu_type": "AR000", "order_number": "X20CP1586", "compatible_cpu_code": "", "runtime_type": "AR Simulation", "ar_version": "B4.91"}
+        warns = check_download(arsim, plc_sim, {"cpu_type": "1A4000.00", "ar_version": "B4.91"})
+        self.assertEqual(len(warns), 1)
+        self.assertIn("CPU mismatch", warns[0])
+
+        pc_sim = {"cpu_type": "AR000", "order_number": "PC", "compatible_cpu_code": "", "runtime_type": "AR Simulation", "ar_version": "J4.93"}
+        warns2 = check_download(arsim, pc_sim, {"cpu_type": "5APC3100.KBU2-000", "ar_version": "J4.93"})
+        self.assertEqual(len(warns2), 1)
+        self.assertIn("CPU mismatch", warns2[0])
+
+        # Non-arsim target does not use ARsim alias relaxation
+        pc_real = {"cpu_type": "PC", "order_number": "PC", "runtime_type": "AR", "ar_version": "J4.93"}
+        self._assert_denied(check_download, test_ok, pc_real, {"cpu_type": "1A4000.00", "ar_version": "J4.93"})
+
     def test_sim_rules_including_as4_ip_and_freshness(self) -> None:
         self._assert_denied(check_sim, TargetInfo("t", "127.0.0.2", "test"))
         self._assert_denied(check_sim, TargetInfo("a", "192.0.2.1", "arsim"))
@@ -121,6 +146,37 @@ class TestPolicy(unittest.TestCase):
             # RUC newer -> allowed
             os.utime(ruc, (3000, 3000))
             check_sim(TargetInfo("a", "127.0.0.3", "arsim"), proj, "cp1586", ruc_path=ruc)
+
+    def test_sim_as4_pc_any_requires_if3_address(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_dir = root / "Physical" / "Config1"
+            cfg_dir.mkdir(parents=True)
+            hw = cfg_dir / "Hardware.hw"
+            proj = ProjectInfo(root=root, apj=root / "a.apj", family="AS4", configs=("Config1",), active_config="Config1")
+
+            # SimulationIPAddress alone is ignored by AS4 PC_any ARsim; check_sim must deny and point to IF3
+            hw.write_text(
+                '<Hardware xmlns="http://br-automation.co.at/AS/Hardware">'
+                '<Module Name="PC" Type="PC_any" Version="1.1.1.0">'
+                '<Parameter ID="SimulationIPAddress" Value="127.0.0.5" />'
+                "</Module></Hardware>",
+                encoding="utf-8",
+            )
+            with self.assertRaises(PlcError) as ctx:
+                check_sim(TargetInfo("a", "127.0.0.5", "arsim"), proj, "Config1")
+            self.assertEqual(ctx.exception.code, "POLICY_DENIED")
+            self.assertIn("IF3 InternetAddress", ctx.exception.hint or "")
+
+            # IF3 InternetAddress matches target -> allowed
+            hw.write_text(
+                '<Hardware xmlns="http://br-automation.co.at/AS/Hardware">'
+                '<Module Name="PC" Type="PC_any" Version="1.1.1.0">'
+                '<Connector Name="IF3"><Parameter ID="InternetAddress" Value="127.0.0.5" /></Connector>'
+                "</Module></Hardware>",
+                encoding="utf-8",
+            )
+            check_sim(TargetInfo("a", "127.0.0.5", "arsim"), proj, "Config1")
 
     def test_logger_module_safety(self) -> None:
         check_logger_module("$arlogsys")

@@ -228,10 +228,17 @@ def sim_start(
         if rec is not None and _is_owned_alive(rec)[0]:
             sim_stop(target.ip, port=target.port)
         else:
+            if project.family == "AS4":
+                hint = (
+                    "Stop the conflicting process, or change Hardware.hw "
+                    "(SimulationIPAddress; for PC_any: IF3 InternetAddress) and target IP, then rebuild"
+                )
+            else:
+                hint = "Choose another 127.x IP or stop the conflicting process manually"
             raise PlcError(
                 "SIM_IP_OCCUPIED",
                 f"{target.ip}:{target.port} is already in use by another process",
-                hint="Choose another 127.x IP or stop the conflicting process manually",
+                hint=hint,
             )
 
     install_dir = project.root / "Temp" / "Simulation" / "plc-cli" / target.ip
@@ -263,7 +270,10 @@ def sim_start(
             data={"log": res["log_path"], "lines": res["lines"][-10:]},
         )
 
-    cmd = [str(loader_exe), "-s", f"-simulationIP={target.ip}"]
+    # AS4 ar000loader.exe (1.0.0.1) ignores -simulationIP= and binds the IP compiled from Hardware.hw.
+    cmd = [str(loader_exe), "-s"]
+    if project.family == "AS6":
+        cmd.append(f"-simulationIP={target.ip}")
     warnings: list[str] = []
     flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
     try:
