@@ -430,7 +430,12 @@ def discover_all(*, refresh: bool = False) -> dict[str, dict[str, Any]]:
     }
 
 
-def resolve_build_exe(family: int, version: str | None = None) -> Path:
+def resolve_build_exe(
+    family: int,
+    version: str | None = None,
+    *,
+    project_version: str | None = None,
+) -> Path:
     """Resolve BR.AS.Build.exe for the given AS family and exact minor version (for AS4)."""
     if family not in (4, 6):
         raise PlcError("USAGE", f"Unsupported toolchain family: {family}")
@@ -438,6 +443,11 @@ def resolve_build_exe(family: int, version: str | None = None) -> Path:
     wanted = normalize_as_version(version) if version else None
     if wanted is not None and wanted.split(".", 1)[0] != str(family):
         raise PlcError("USAGE", f"Requested AS version '{wanted}' does not match project family AS{family}")
+    if family == 4 and wanted is not None and "." not in wanted:
+        raise PlcError(
+            "USAGE",
+            f"AS4 requires a minor version (got {version!r}); specify e.g. --as-version 4.10 or 4.12",
+        )
 
     tc = discover_toolchain(family)
     if family == 4 and wanted is not None:
@@ -448,11 +458,25 @@ def resolve_build_exe(family: int, version: str | None = None) -> Path:
         if exe and Path(exe).is_file():
             return Path(exe)
         installed = sorted(tc.builds, key=_version_sort_key)
-        hint = (
-            f"Installed AS4 versions: {', '.join(installed)}. Install AS {wanted} or pass --as-version {installed[-1]} to override."
-            if installed
-            else f"Install Automation Studio {wanted} and retry."
-        )
+        proj_ver: str | None = None
+        if project_version:
+            try:
+                proj_ver = normalize_as_version(project_version)
+            except PlcError:
+                proj_ver = None
+        if not installed:
+            hint = f"Install Automation Studio {wanted} and retry."
+        elif proj_ver and proj_ver in installed:
+            hint = (
+                f"Installed AS4 versions: {', '.join(installed)}. "
+                f"Project .apj targets AS {proj_ver}; pass --as-version {proj_ver} (or remove the override) to match the project, or install AS {wanted}."
+            )
+        else:
+            hint = (
+                f"Installed AS4 versions: {', '.join(installed)}. "
+                f"Install AS {wanted}, or pass --as-version <version> to override "
+                f"(note: building with a different AS4 minor version may upgrade or fail to open the project)."
+            )
         raise PlcError("TOOLCHAIN_NOT_FOUND", f"BR.AS.Build.exe for AS {wanted} was not found", hint=hint)
 
     if not tc.build_exe:

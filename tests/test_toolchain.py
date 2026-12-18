@@ -202,8 +202,26 @@ class TestToolchain(unittest.TestCase):
                 with self.assertRaises(PlcError) as ctx:
                     resolve_build_exe(4, "4.9")
                 self.assertEqual(ctx.exception.code, "TOOLCHAIN_NOT_FOUND")
-                self.assertIn("4.10", ctx.exception.hint or "")
-                self.assertIn("4.12", ctx.exception.hint or "")
+                hint = ctx.exception.hint or ""
+                self.assertIn("4.10", hint)
+                self.assertIn("4.12", hint)
+                self.assertNotIn("--as-version 4.12", hint)
+                self.assertIn("upgrade", hint.lower())
+
+                # When project .apj version is installed, hint recommends .apj version instead of highest
+                with self.assertRaises(PlcError) as ctx_proj:
+                    resolve_build_exe(4, "4.9", project_version="4.10")
+                self.assertEqual(ctx_proj.exception.code, "TOOLCHAIN_NOT_FOUND")
+                hint_proj = ctx_proj.exception.hint or ""
+                self.assertIn("--as-version 4.10", hint_proj)
+                self.assertNotIn("--as-version 4.12", hint_proj)
+
+                # AS4 major-only version is rejected as USAGE
+                for raw_major in ("4", "AS4"):
+                    with self.assertRaises(PlcError) as ctx_major:
+                        resolve_build_exe(4, raw_major)
+                    self.assertEqual(ctx_major.exception.code, "USAGE")
+                    self.assertIn("minor version", ctx_major.exception.message.lower())
 
                 # Cross-family override rejected as USAGE
                 with self.assertRaises(PlcError) as ctx2:

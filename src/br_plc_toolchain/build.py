@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from br_plc_toolchain.errors import PlcError
-from br_plc_toolchain.project import ProjectInfo, find_cpu_dir, ruc_package_path
+from br_plc_toolchain.project import ProjectInfo, find_cpu_dir, normalize_as_version, ruc_package_path
 from br_plc_toolchain.toolchain import resolve_build_exe
 
 _SUMMARY_RE = re.compile(
@@ -230,8 +230,16 @@ def run_build(
     timeout: float = 900.0,
 ) -> dict[str, Any]:
     cfg_as_ver = project.raw_config.get("as_version")
-    target_ver = as_version or (cfg_as_ver.strip() if isinstance(cfg_as_ver, str) and cfg_as_ver.strip() else None) or project.as_version
-    build_exe = resolve_build_exe(project.pvi_family, target_ver)
+    if cfg_as_ver is not None and not isinstance(cfg_as_ver, str):
+        raise PlcError(
+            "USAGE",
+            f"Invalid 'as_version' in br-auto-dev.json: expected a string like '4.10', got {type(cfg_as_ver).__name__} ({cfg_as_ver!r})",
+        )
+    cli_as_ver = as_version.strip() if isinstance(as_version, str) and as_version.strip() else None
+    cfg_ver = cfg_as_ver.strip() if isinstance(cfg_as_ver, str) and cfg_as_ver.strip() else None
+    target_ver = cli_as_ver or cfg_ver or project.as_version
+    build_exe = resolve_build_exe(project.pvi_family, target_ver, project_version=project.as_version)
+    resolved_as_ver = normalize_as_version(target_ver) if target_ver else None
     cpu = find_cpu_dir(project.root, config)
 
     cmd = [str(build_exe), str(project.apj), "-c", config]
@@ -267,6 +275,8 @@ def run_build(
     result: dict[str, Any] = {
         "config": config,
         "cpu": cpu,
+        "as_version": resolved_as_ver,
+        "build_exe": str(build_exe),
         "errors": err_count,
         "warnings": parsed["warnings"],
         "security_risks": parsed["security_risks"],
