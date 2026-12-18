@@ -87,7 +87,10 @@ def check_sim(
     if project and project.family == "AS4" and config:
         hw_ip = read_simulation_ip(project.root, config)
         if hw_ip != target.ip:
-            _deny(f"AS4 SimulationIPAddress ({hw_ip}) != target IP ({target.ip})", hint="Update Hardware.hw or target IP")
+            _deny(
+                f"AS4 simulation IP in Hardware.hw ({hw_ip}) != target IP ({target.ip})",
+                hint="Update Hardware.hw (SimulationIPAddress; for PC_any: IF3 InternetAddress) or the target IP, then rebuild",
+            )
         if check_ruc_freshness and ruc_path and ruc_path.is_file():
             hw = hardware_hw_path(project.root, config)
             if hw.is_file() and ruc_path.stat().st_mtime < hw.stat().st_mtime:

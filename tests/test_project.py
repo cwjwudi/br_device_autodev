@@ -11,6 +11,7 @@ from br_plc_toolchain.errors import PlcError
 from br_plc_toolchain.project import (
     find_cpu_dir,
     load_project,
+    normalize_as_version,
     read_simulation_ip,
     resolve_config,
     resolve_target,
@@ -67,6 +68,7 @@ class TestProject(unittest.TestCase):
             nested.mkdir(parents=True)
             proj = load_project(cwd=nested)
             self.assertEqual(proj.family, "AS6")
+            self.assertEqual(proj.as_version, "6.5")
             self.assertEqual(proj.pvi_family, 6)
             self.assertEqual(proj.configs, ("Config1",))
             cfg = resolve_config(proj)
@@ -88,6 +90,7 @@ class TestProject(unittest.TestCase):
             )
             proj = load_project(root)
             self.assertEqual(proj.family, "AS4")
+            self.assertEqual(proj.as_version, "4.12")
             self.assertEqual(resolve_config(proj, cli_config="C1"), "C1")
             self.assertEqual(resolve_config(proj), "C2")
 
@@ -151,6 +154,48 @@ class TestProject(unittest.TestCase):
             self.assertEqual(t_ext.role, "unknown")
             t_lo = resolve_target(proj, cli_ip="127.0.0.5")
             self.assertEqual(t_lo.role, "arsim")
+
+    def test_pc_any_arsim_ip_comes_from_if3(self) -> None:
+        def hw_ip(module_body: str) -> str:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                cfg_dir = root / "Physical" / "Config1"
+                cfg_dir.mkdir(parents=True)
+                (cfg_dir / "Hardware.hw").write_text(
+                    '<Hardware xmlns="http://br-automation.co.at/AS/Hardware">'
+                    f'<Module Name="PC" Type="PC_any" Version="1.1.1.0">{module_body}</Module></Hardware>',
+                    encoding="utf-8",
+                )
+                return read_simulation_ip(root, "Config1")
+
+        sim_param = '<Parameter ID="SimulationIPAddress" Value="127.0.0.4" />'
+        if3 = '<Connector Name="IF3"><Parameter ID="InternetAddress" Value="127.0.0.4" /></Connector>'
+        self.assertEqual(hw_ip(if3 + sim_param), "127.0.0.4")
+        self.assertEqual(hw_ip(if3), "127.0.0.4")
+        # SimulationIPAddress alone does not move a PC_any ARsim off the IF3 default
+        self.assertEqual(hw_ip(sim_param), "127.0.0.1")
+        self.assertEqual(hw_ip('<Connector Name="IF3" />' + sim_param), "127.0.0.1")
+        # PC_any on AR Windows uses SimulationIPAddress
+        self.assertEqual(hw_ip('<Parameter ID="AutomationRuntime" Value="AR010" />' + if3.replace("127.0.0.4", "127.0.0.9") + sim_param), "127.0.0.4")
+
+    def test_as410_version_detection_and_normalization(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = _make_fake_project(
+                Path(td) / "proj410",
+                header='<?AutomationStudio Version="4.10.2.37" WorkingVersion="4.10"?>',
+            )
+            proj = load_project(root)
+            self.assertEqual(proj.family, "AS4")
+            self.assertEqual(proj.pvi_family, 4)
+            self.assertEqual(proj.as_version, "4.10")
+
+        self.assertEqual(normalize_as_version("4.10.2.37"), "4.10")
+        self.assertEqual(normalize_as_version("AS410"), "4.10")
+        self.assertEqual(normalize_as_version("412"), "4.12")
+        self.assertEqual(normalize_as_version("6.5"), "6.5")
+        with self.assertRaises(PlcError) as ctx:
+            normalize_as_version("invalid")
+        self.assertEqual(ctx.exception.code, "USAGE")
 
 
 if __name__ == "__main__":

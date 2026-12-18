@@ -40,7 +40,7 @@
 
 ## 4. 仿真启动与停止检查
 
-- `sim start`：目标 IP 必须在 `127.0.0.0/8` 内；AS4 工程额外要求 `Hardware.hw` 中的 `SimulationIPAddress`（默认 `127.0.0.1`）等于目标 IP，且 RUC 包比 `Hardware.hw` 新。
+- `sim start`：目标 IP 必须在 `127.0.0.0/8` 内；AS4 工程额外要求 `Hardware.hw` 中的仿真 IP（默认 `127.0.0.1`）等于目标 IP，且 RUC 包比 `Hardware.hw` 新。仿真 IP 一般取 CPU 的 `SimulationIPAddress`；`PC_any`（AR Simulation）没有该参数，ARsim 实际绑定的是 `IF3` 接口的 `InternetAddress`，以它为准。
 - `sim start` 端口冲突：若 `<ip>:11169` 已被占用，仅当占用者是 `plc-cli` 自己记录且通过 PID/路径校验的实例时才会重启替换，否则报 `SIM_IP_OCCUPIED`（退出码 `4`）。
 - `sim stop`：只停止记录在案且通过 PID 与可执行文件路径校验的实例。
 

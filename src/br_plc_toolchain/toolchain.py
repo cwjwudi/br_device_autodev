@@ -6,11 +6,12 @@ import json
 import os
 import re
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from br_plc_toolchain.errors import PlcError
+from br_plc_toolchain.project import normalize_as_version
 
 try:
     import winreg
@@ -42,6 +43,7 @@ class ToolchainInfo:
     pvi_bin: str | None
     pvi_dll: str | None
     pvitransfer_exe: str | None
+    builds: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -108,7 +110,23 @@ def _read_uninstall_locations(name_prefix: str) -> list[Path]:
     return _dedup_existing_dirs(found)
 
 
-def _find_build_exe(family: int) -> Path | None:
+_AS4_DIR_RE = re.compile(r"^as4(?:\.(\d+)|(\d+))$", re.IGNORECASE)
+
+
+def _extract_as4_version_from_path(path: Path) -> str | None:
+    for part in reversed(path.parts):
+        m = _AS4_DIR_RE.match(part)
+        if m:
+            minor = m.group(1) or m.group(2)
+            return f"4.{int(minor)}"
+    return None
+
+
+def _version_sort_key(ver: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", ver))
+
+
+def _find_build_exes(family: int) -> tuple[Path | None, dict[str, Path]]:
     if family == 6:
         reg_roots = _read_uninstall_locations("Automation Studio 6")
         fallback_roots = _dedup_existing_dirs(
@@ -121,8 +139,10 @@ def _find_build_exe(family: int) -> Path | None:
                 cands.extend(root.glob("bin-*/BR.AS.Build.exe"))
             picked = _pick_best(cands)
             if picked is not None:
-                return picked
-    elif family == 4:
+                return picked, {}
+        return None, {}
+
+    if family == 4:
         reg_roots = _read_uninstall_locations("Automation Studio 4")
         fallback_roots = _dedup_existing_dirs(
             [
@@ -131,14 +151,24 @@ def _find_build_exe(family: int) -> Path | None:
                 Path(r"C:\BrAutomation"),
             ]
         )
+        resolved: dict[str, Path] = {}
         for roots in (reg_roots, fallback_roots):
-            cands = []
+            grouped: dict[str, list[Path]] = {}
             for root in roots:
-                cands.extend(root.glob("AS4*/bin-*/BR.AS.Build.exe"))
-            picked = _pick_best(cands)
-            if picked is not None:
-                return picked
-    return None
+                for pattern in ("AS4*/bin-*/BR.AS.Build.exe", "bin-*/BR.AS.Build.exe"):
+                    for cand in root.glob(pattern):
+                        ver = _extract_as4_version_from_path(cand)
+                        if ver and ver not in resolved and cand.is_file():
+                            grouped.setdefault(ver, []).append(cand)
+            for ver, cands in grouped.items():
+                picked = _pick_best(cands)
+                if picked is not None:
+                    resolved[ver] = picked
+        ordered = {ver: resolved[ver] for ver in sorted(resolved, key=_version_sort_key)}
+        best = ordered[next(reversed(ordered))] if ordered else None
+        return best, ordered
+
+    return None, {}
 
 
 def _read_app_path_reg(exe_name: str) -> Path | None:
@@ -198,7 +228,7 @@ def _find_pvi_bin(family: int) -> Path | None:
 
 
 def _scan_toolchain(family: int) -> ToolchainInfo:
-    build_exe = _find_build_exe(family)
+    build_exe, build_exes = _find_build_exes(family)
     pvi_bin = _find_pvi_bin(family)
     dll_name = "Pvi6Com64.dll" if family == 6 else "PviCom64.dll"
     pvi_dll = (pvi_bin / dll_name) if pvi_bin and (pvi_bin / dll_name).is_file() else None
@@ -210,6 +240,7 @@ def _scan_toolchain(family: int) -> ToolchainInfo:
         pvi_bin=str(pvi_bin) if pvi_bin else None,
         pvi_dll=str(pvi_dll) if pvi_dll else None,
         pvitransfer_exe=str(pvitransfer_exe) if pvitransfer_exe else None,
+        builds={ver: str(path) for ver, path in build_exes.items()},
     )
 
 
@@ -239,12 +270,29 @@ def _validate_cached_entry(raw: Any, family: int) -> ToolchainInfo | None:
             return None
         parsed[key] = val
 
+    raw_builds = raw.get("builds")
+    builds: dict[str, str] = {}
+    if raw_builds is not None:
+        if not isinstance(raw_builds, dict):
+            return None
+        for ver, path_val in raw_builds.items():
+            if not isinstance(ver, str) or not ver.strip() or not isinstance(path_val, str) or not path_val.strip():
+                return None
+            if not Path(path_val).is_file():
+                return None
+            builds[ver.strip()] = path_val
+    elif family == 4 and parsed["build_exe"]:
+        inferred = _extract_as4_version_from_path(Path(parsed["build_exe"]))
+        if inferred:
+            builds[inferred] = parsed["build_exe"]
+
     return ToolchainInfo(
         family=family,
         build_exe=parsed["build_exe"],
         pvi_bin=parsed["pvi_bin"],
         pvi_dll=parsed["pvi_dll"],
         pvitransfer_exe=parsed["pvitransfer_exe"],
+        builds=builds,
     )
 
 
@@ -377,6 +425,38 @@ def discover_all(*, refresh: bool = False) -> dict[str, dict[str, Any]]:
         "as4": as4.to_dict(),
         "as6": as6.to_dict(),
     }
+
+
+def resolve_build_exe(family: int, version: str | None = None) -> Path:
+    """Resolve BR.AS.Build.exe for the given AS family and exact minor version (for AS4)."""
+    if family not in (4, 6):
+        raise PlcError("USAGE", f"Unsupported toolchain family: {family}")
+
+    wanted = normalize_as_version(version) if version else None
+    if wanted is not None and wanted.split(".", 1)[0] != str(family):
+        raise PlcError("USAGE", f"Requested AS version '{wanted}' does not match project family AS{family}")
+
+    tc = discover_toolchain(family)
+    if family == 4 and wanted is not None:
+        exe = tc.builds.get(wanted)
+        if not exe:
+            tc = discover_toolchain(4, refresh=True)
+            exe = tc.builds.get(wanted)
+        if exe and Path(exe).is_file():
+            return Path(exe)
+        installed = sorted(tc.builds, key=_version_sort_key)
+        hint = (
+            f"Installed AS4 versions: {', '.join(installed)}. Install AS {wanted} or pass --as-version {installed[-1]} to override."
+            if installed
+            else f"Install Automation Studio {wanted} and retry."
+        )
+        raise PlcError("TOOLCHAIN_NOT_FOUND", f"BR.AS.Build.exe for AS {wanted} was not found", hint=hint)
+
+    if not tc.build_exe:
+        tc = discover_toolchain(family, refresh=True)
+    if not tc.build_exe:
+        raise PlcError("TOOLCHAIN_NOT_FOUND", f"BR.AS.Build.exe not found for AS{family}")
+    return Path(tc.build_exe)
 
 
 def resolve_pvi_family(explicit: str | int | None = None, project_family: int | None = None) -> int:

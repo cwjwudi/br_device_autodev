@@ -39,6 +39,11 @@ class TestCliSkeleton(unittest.TestCase):
         self.assertEqual(ns1.ip, "127.0.0.2")
         self.assertEqual(ns2.ip, "127.0.0.2")
 
+        ns_build = p.parse_args(["build", "-p", "C:/proj", "--as-version", "4.10", "--sim", "--ruc"])
+        self.assertEqual(ns_build.as_version, "4.10")
+        self.assertTrue(ns_build.sim)
+        self.assertTrue(ns_build.ruc)
+
     def test_bogus_command_exit_2(self) -> None:
         rc, _, err = self._run(["bogus"])
         self.assertEqual(rc, 2)

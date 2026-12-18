@@ -37,6 +37,7 @@ class ProjectInfo:
     configs: tuple[str, ...]
     active_config: str | None
     raw_config: dict[str, Any] = field(default_factory=dict)
+    as_version: str | None = None  # e.g. "4.10", "4.12", "6.5"
 
     @property
     def pvi_family(self) -> int:
@@ -77,19 +78,39 @@ def find_apj(project_arg: str | Path | None = None, cwd: Path | None = None) -> 
     raise PlcError("PROJECT_NOT_FOUND", f"No .apj project found in {cur} or its parents")
 
 
-def detect_as_family(apj: Path) -> str:
+_AS_VER_RE = re.compile(r"^(?:as)?(\d+)(?:\.(\d+))?", re.IGNORECASE)
+
+
+def normalize_as_version(raw: str) -> str:
+    """Normalize AS version like '4.10.2.37', 'AS410', '412', '6.5' -> '4.10', '4.12', '6.5'."""
+    s = raw.strip()
+    m = _AS_VER_RE.match(s)
+    if not m:
+        raise PlcError("USAGE", f"Invalid Automation Studio version: {raw!r}")
+    head, minor = m.group(1), m.group(2)
+    if minor is not None:
+        return f"{int(head)}.{int(minor)}"
+    if len(head) >= 2 and head[0] == "4":
+        return f"4.{int(head[1:])}"
+    return str(int(head))
+
+
+def detect_as_version(apj: Path) -> tuple[str, str]:
+    """Return (family, as_version) parsed from .apj header."""
     head = apj.read_text(encoding="utf-8-sig", errors="replace")[:512]
     m = _APJ_PI_RE.search(head)
     if not m:
         raise PlcError("USAGE", f"Cannot detect Automation Studio version from {apj}")
     attrs = dict(_ATTR_RE.findall(m.group(1)))
-    ver = attrs.get("WorkingVersion") or attrs.get("Version") or ""
+    ver = (attrs.get("WorkingVersion") or attrs.get("Version") or "").strip()
     major = ver.split(".", 1)[0].strip()
-    if major == "4":
-        return "AS4"
-    if major == "6":
-        return "AS6"
-    raise PlcError("USAGE", f"Unsupported Automation Studio version '{ver}' in {apj}")
+    if major not in ("4", "6"):
+        raise PlcError("USAGE", f"Unsupported Automation Studio version '{ver}' in {apj}")
+    return f"AS{major}", normalize_as_version(ver)
+
+
+def detect_as_family(apj: Path) -> str:
+    return detect_as_version(apj)[0]
 
 
 def list_configs(project_root: Path) -> list[str]:
@@ -136,6 +157,27 @@ def hardware_hw_path(project_root: Path, config: str) -> Path:
     return project_root / "Physical" / config / "Hardware.hw"
 
 
+def _child_param(elem: ET.Element, param_id: str) -> str | None:
+    for child in elem:
+        if _localname(child.tag) == "Parameter" and child.attrib.get("ID") == param_id:
+            return child.attrib.get("Value", "").strip()
+    return None
+
+
+def _pc_any_arsim_ip(root: ET.Element) -> str | None:
+    # PC_any on AR Simulation (AR000) has no SimulationIPAddress; ARsim binds the IF3 Ethernet address.
+    for module in root.iter():
+        if _localname(module.tag) != "Module" or module.attrib.get("Type") != "PC_any":
+            continue
+        if (_child_param(module, "AutomationRuntime") or "AR000") != "AR000":
+            continue
+        for conn in module:
+            if _localname(conn.tag) == "Connector" and conn.attrib.get("Name") == "IF3":
+                return _child_param(conn, "InternetAddress") or "127.0.0.1"
+        return "127.0.0.1"
+    return None
+
+
 def read_simulation_ip(project_root: Path, config: str) -> str:
     hw = hardware_hw_path(project_root, config)
     if not hw.is_file():
@@ -144,6 +186,9 @@ def read_simulation_ip(project_root: Path, config: str) -> str:
         root = ET.parse(hw).getroot()
     except ET.ParseError:
         return "127.0.0.1"
+    pc_any_ip = _pc_any_arsim_ip(root)
+    if pc_any_ip is not None:
+        return pc_any_ip
     for elem in root.iter():
         if _localname(elem.tag) == "Parameter" and elem.attrib.get("ID") == "SimulationIPAddress":
             val = elem.attrib.get("Value", "").strip()
@@ -172,13 +217,15 @@ def load_br_auto_dev(project_root: Path) -> dict[str, Any]:
 def load_project(project_arg: str | Path | None = None, cwd: Path | None = None) -> ProjectInfo:
     apj = find_apj(project_arg, cwd=cwd)
     root = apj.parent
+    family, as_version = detect_as_version(apj)
     return ProjectInfo(
         root=root,
         apj=apj,
-        family=detect_as_family(apj),
+        family=family,
         configs=tuple(list_configs(root)),
         active_config=read_last_user_config(root),
         raw_config=load_br_auto_dev(root),
+        as_version=as_version,
     )
 
 

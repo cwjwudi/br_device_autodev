@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from br_plc_toolchain.errors import PlcError
 from br_plc_toolchain.project import ProjectInfo, find_cpu_dir, ruc_package_path
-from br_plc_toolchain.toolchain import discover_toolchain
+from br_plc_toolchain.toolchain import resolve_build_exe
 
 _SUMMARY_RE = re.compile(
     r"Build:\s+(\d+)\s+error\(s\),(?:\s+(\d+)\s+security risk\(s\),)?\s+(\d+)\s+warning\(s\)",
@@ -225,12 +225,12 @@ def run_build(
     rebuild: bool = False,
     ruc: bool = False,
     sim: bool = False,
+    as_version: str | None = None,
     timeout: float = 900.0,
 ) -> dict[str, Any]:
-    tc = discover_toolchain(project.pvi_family)
-    if not tc.build_exe:
-        raise PlcError("TOOLCHAIN_NOT_FOUND", f"BR.AS.Build.exe not found for {project.family}")
-    build_exe = Path(tc.build_exe)
+    cfg_as_ver = project.raw_config.get("as_version")
+    target_ver = as_version or (cfg_as_ver.strip() if isinstance(cfg_as_ver, str) and cfg_as_ver.strip() else None) or project.as_version
+    build_exe = resolve_build_exe(project.pvi_family, target_ver)
     cpu = find_cpu_dir(project.root, config)
 
     cmd = [str(build_exe), str(project.apj), "-c", config]

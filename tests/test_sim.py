@@ -6,8 +6,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from br_plc_toolchain import sim
 from br_plc_toolchain.errors import PlcError
+from br_plc_toolchain.project import ProjectInfo, TargetInfo
 from br_plc_toolchain.sim import sim_status, sim_stop
 
 
@@ -77,6 +80,37 @@ class TestSim(unittest.TestCase):
             self.assertEqual(st["instances"][0]["ip"], "127.0.0.2")
             self.assertTrue(st["instances"][0]["listening"])
             self.assertFalse((sdir / "127.0.0.3.json").exists())
+
+    def test_failed_start_can_be_retried_but_foreign_dir_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ruc = root / "Binaries" / "Config1" / "PC" / "RUCPackage" / "RUCPackage.zip"
+            ruc.parent.mkdir(parents=True)
+            ruc.write_bytes(b"zip")
+            (root / "Physical" / "Config1" / "PC").mkdir(parents=True)
+            (root / "Physical" / "Config1" / "PC" / "Cpu.pkg").write_text("<Cpu/>", encoding="utf-8")
+            proj = ProjectInfo(root=root, apj=root / "a.apj", family="AS4", configs=("Config1",), active_config="Config1")
+            target = TargetInfo("arsim", "127.0.0.4", "arsim")
+            install_dir = root / "Temp" / "Simulation" / "plc-cli" / "127.0.0.4"
+            failed = {"completion": "failure", "log_path": "job.log", "lines": []}
+
+            with mock.patch.object(sim, "check_sim"), mock.patch.object(
+                sim, "_read_ruc_package_info", return_value={"is_simulation": True}
+            ), mock.patch.object(sim, "is_port_listening", return_value=False), mock.patch.object(
+                sim.pvitransfer, "run", return_value=failed
+            ) as run:
+                for _ in range(2):
+                    with self.assertRaises(PlcError) as ctx:
+                        sim.sim_start(proj, "Config1", target)
+                    self.assertEqual(ctx.exception.code, "PVITRANSFER_FAILED")
+                    self.assertTrue((install_dir / "plc-cli-sim.json").is_file())
+                self.assertEqual(run.call_count, 2)
+
+                (install_dir / "plc-cli-sim.json").unlink()
+                with self.assertRaises(PlcError) as ctx:
+                    sim.sim_start(proj, "Config1", target)
+                self.assertEqual(ctx.exception.code, "USAGE")
+                self.assertEqual(run.call_count, 2)
 
 
 if __name__ == "__main__":

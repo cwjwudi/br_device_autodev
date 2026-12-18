@@ -242,6 +242,11 @@ def sim_start(
 
     runtime_dir = install_dir / "runtime"
     runtime_dir.mkdir(parents=True, exist_ok=True)
+    # Claim the directory before provisioning so a failed start can be retried.
+    marker_path.write_text(
+        json.dumps({"ip": target.ip, "project": str(project.root), "config": config, "state": "provisioning"}, indent=2),
+        encoding="utf-8",
+    )
 
     if project.family == "AS6":
         pil = [f'OfflineCommissioning "{ruc_path}", "ARSim", "", "DestinationDirectory=\'{runtime_dir}\'", "Start=0"']

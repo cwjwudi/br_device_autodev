@@ -9,12 +9,14 @@ from pathlib import Path
 from unittest import mock
 
 from br_plc_toolchain import toolchain
+from br_plc_toolchain.errors import PlcError
 from br_plc_toolchain.toolchain import (
     DaemonConfig,
     ToolchainInfo,
     discover_all,
     discover_toolchain,
     load_daemon_config,
+    resolve_build_exe,
     toolchain_config_path,
 )
 
@@ -163,6 +165,84 @@ class TestToolchain(unittest.TestCase):
                 discover_toolchain(6)
                 migrated = json.loads(cfg_path.read_text(encoding="utf-8"))
                 self.assertEqual(migrated["daemon"], {"no_daemon": False, "idle_timeout": 900})
+
+    def test_multi_version_as4_discovery_and_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".data" / "toolchain.json"
+
+            # AS4.12 under one root, AS4.10 under another root
+            root_412 = root / "ProgramFiles" / "BRAutomation4"
+            exe_412 = root_412 / "AS412" / "bin-en" / "BR.AS.Build.exe"
+            exe_412.parent.mkdir(parents=True)
+            exe_412.write_bytes(b"")
+
+            root_410 = root / "BrAutomation"
+            exe_410 = root_410 / "AS410" / "bin-en" / "BR.AS.Build.exe"
+            exe_410.parent.mkdir(parents=True)
+            exe_410.write_bytes(b"")
+
+            with (
+                mock.patch("br_plc_toolchain.toolchain.toolchain_config_path", return_value=cfg_path),
+                mock.patch(
+                    "br_plc_toolchain.toolchain._read_uninstall_locations",
+                    side_effect=lambda prefix: [root_412, root_410] if "4" in prefix else [],
+                ),
+                mock.patch("br_plc_toolchain.toolchain._read_app_path_reg", return_value=None),
+            ):
+                tc4 = toolchain._scan_toolchain(4)
+                self.assertEqual(tc4.builds.get("4.10"), str(exe_410))
+                self.assertEqual(tc4.builds.get("4.12"), str(exe_412))
+                self.assertEqual(tc4.build_exe, str(exe_412))
+
+                self.assertEqual(resolve_build_exe(4, "4.10"), exe_410)
+                self.assertEqual(resolve_build_exe(4, "AS412"), exe_412)
+
+                # Missing minor version must refuse silent fallback and report installed versions
+                with self.assertRaises(PlcError) as ctx:
+                    resolve_build_exe(4, "4.9")
+                self.assertEqual(ctx.exception.code, "TOOLCHAIN_NOT_FOUND")
+                self.assertIn("4.10", ctx.exception.hint or "")
+                self.assertIn("4.12", ctx.exception.hint or "")
+
+                # Cross-family override rejected as USAGE
+                with self.assertRaises(PlcError) as ctx2:
+                    resolve_build_exe(4, "6.5")
+                self.assertEqual(ctx2.exception.code, "USAGE")
+
+    def test_resolve_build_exe_auto_refreshes_cache_for_newly_installed_as410(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".data" / "toolchain.json"
+
+            exe_412 = root / "AS412" / "bin-en" / "BR.AS.Build.exe"
+            exe_412.parent.mkdir(parents=True)
+            exe_412.write_bytes(b"")
+
+            exe_410 = root / "AS410" / "bin-en" / "BR.AS.Build.exe"
+            exe_410.parent.mkdir(parents=True)
+            exe_410.write_bytes(b"")
+
+            tc4_old = ToolchainInfo(4, str(exe_412), None, None, None, {"4.12": str(exe_412)})
+            tc4_new = ToolchainInfo(4, str(exe_412), None, None, None, {"4.10": str(exe_410), "4.12": str(exe_412)})
+            tc6 = ToolchainInfo(6, None, None, None, None)
+
+            scan_state = {"has_410": False}
+
+            def fake_scan(fam: int) -> ToolchainInfo:
+                if fam == 6:
+                    return tc6
+                return tc4_new if scan_state["has_410"] else tc4_old
+
+            with (
+                mock.patch("br_plc_toolchain.toolchain.toolchain_config_path", return_value=cfg_path),
+                mock.patch("br_plc_toolchain.toolchain._scan_toolchain", side_effect=fake_scan),
+            ):
+                # Prime cache with only AS4.12
+                discover_toolchain(4)
+                # User installs AS4.10 later
+                scan_state["has_410"] = True
+                self.assertEqual(resolve_build_exe(4, "4.10"), exe_410)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ description: B&R Automation Studio (AS4/AS6) and PVI zero-dependency CLI toolcha
    .\plc-cli.cmd build -p <proj> --sim --ruc --json
    .\plc-cli.cmd sim start -p <proj> --json
    ```
-   AS4 工程修改 `Hardware.hw` 中的 `SimulationIPAddress` 后也必须重新构建，否则 `sim start` 会拒绝启动。
+   AS4 工程修改 `Hardware.hw` 中的仿真 IP（`SimulationIPAddress`；`PC_any` 为 `IF3` 的 `InternetAddress`）后也必须重新构建，否则 `sim start` 会拒绝启动。
 2. **所有变更类命令默认是预演，真正执行必须加 `--execute`**：
    - `var write VAR=VAL... --execute`
    - `plc restart warm|cold --execute`

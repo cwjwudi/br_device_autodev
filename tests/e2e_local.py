@@ -182,6 +182,100 @@ def run_as4() -> None:
     print(f"[as4] ALL PASSED in {time.monotonic() - t0:.1f}s")
 
 
+def run_as410() -> None:
+    proj = str(REPO_ROOT / "_AS" / "as410")
+    t0 = time.monotonic()
+    print("[as410] starting ARsim...")
+    run_json("sim", "start", "-p", proj)
+    try:
+        # 1. plc info (AS 4.10 project, AR B4.91 via PVI 4.12)
+        info = run_json("plc", "info", "-p", proj)
+        assert info["ok"] and info["data"]["pvi"] == 4, info
+        assert info["data"]["ip"] == "127.0.0.4" and info["data"]["role"] == "arsim", info
+        assert info["data"]["run_state"] == "RUN", info
+        assert info["data"]["cpu_type"] == "1A4000.00", info
+        assert info["data"]["ar_version"] == "B4.91", info
+        assert "As410Test" in info["data"]["tasks"], info
+        print("[as410] plc info OK:", info["data"]["cpu_type"], info["data"]["ar_version"], info["data"]["run_state"])
+
+        # 2. var list (global, task scope, filter)
+        assert "gAs410Test" in run_json("var", "list", "-p", proj)["data"]["variables"]
+        assert "uiTick" in run_json("var", "list", "As410Test", "-p", proj)["data"]["variables"]
+        assert run_json("var", "list", "--filter", "gAs*", "-p", proj)["data"]["variables"] == ["gAs410Test"]
+        print("[as410] var list OK")
+
+        # 3. var read struct (9 keys, Arr as a 10-element list); wait for the cyclic task after boot
+        vals = {}
+        for _ in range(15):
+            vals = run_json("var", "read", "gAs410Test", "-p", proj)["data"]["values"]
+            if vals.get("gAs410Test.CycleCount", 0) > 0:
+                break
+            time.sleep(0.5)
+        assert len(vals) == 9, f"expected 9 keys, got {len(vals)}"
+        assert vals["gAs410Test.Name"] == "init" and vals["gAs410Test.Sub.Level"] == 2, vals
+        assert len(vals["gAs410Test.Arr"]) == 10, vals
+        assert vals["gAs410Test.CycleCount"] > 0, vals
+        later = run_json("var", "read", "gAs410Test.CycleCount", "-p", proj)["data"]["values"]["gAs410Test.CycleCount"]
+        assert later > vals["gAs410Test.CycleCount"], (vals["gAs410Test.CycleCount"], later)
+        print(f"[as410] var read gAs410Test OK: CycleCount {vals['gAs410Test.CycleCount']} -> {later}")
+
+        err_missing = run_json("var", "read", "gAs410Test.Name", "NoSuchVar", "-p", proj, expect_rc=1)
+        assert err_missing["data"]["values"]["gAs410Test.Name"] == "init", err_missing
+        assert "NoSuchVar" in err_missing["data"]["errors"], err_missing
+
+        # 4. watch As410Test:uiTick (cycles 0..99)
+        _, wout, _ = run_cli(
+            "var", "read", "As410Test:uiTick", "--watch", "--interval", "10", "--duration", "3", "-p", proj, "--json"
+        )
+        wlines = [json.loads(line) for line in wout.splitlines() if line.strip()]
+        envelope = wlines[-1]
+        assert envelope["ok"] is True and envelope["data"]["samples"] >= 10, envelope
+        uvals = [row["value"] for row in wlines[:-1]]
+        assert all(0 <= v <= 99 for v in uvals) and len(set(uvals)) >= 5, uvals
+        print(f"[as410] watch As410Test:uiTick OK: {len(uvals)} samples ({len(set(uvals))} distinct)")
+
+        # 5. var write: dry-run, execute, string/array, rejections
+        dry = run_json("var", "write", "gAs410Test.Enable=true", "gAs410Test.Input=50", "-p", proj)
+        assert dry["ok"] and dry["data"]["executed"] is False, dry
+        chk = run_json("var", "read", "gAs410Test.Enable", "-p", proj)
+        assert chk["data"]["values"]["gAs410Test.Enable"] is False, chk
+        w1 = run_json("var", "write", "gAs410Test.Enable=true", "gAs410Test.Input=50", "--execute", "-p", proj)
+        assert all(r["verified"] for r in w1["data"]["results"]), w1
+        time.sleep(0.5)
+        out = run_json("var", "read", "gAs410Test.Output", "-p", proj)["data"]["values"]["gAs410Test.Output"]
+        assert out == 5.0, out
+        w2 = run_json("var", "write", "gAs410Test.Name=as410", "gAs410Test.Arr[3]=7", "--execute", "-p", proj)
+        assert all(r["verified"] for r in w2["data"]["results"]), w2
+        err_struct = run_json("var", "write", "gAs410Test.Sub=1", "--execute", "-p", proj, expect_rc=2)
+        assert err_struct["error"]["code"] == "STRUCT_WRITE_UNSUPPORTED", err_struct
+        err_policy = run_json("var", "write", "As410Test:uiTick=5", "--execute", "-p", proj, expect_rc=3)
+        assert err_policy["error"]["code"] == "POLICY_DENIED", err_policy
+        print("[as410] var write Input=50 -> Output=5.0, string/array, rejections OK")
+
+        # 6. transfer dry-run + execute + reconnect read (cyclic logic still applied)
+        tdry = run_json("transfer", "-p", proj)
+        assert tdry["ok"] and tdry["data"]["executed"] is False, tdry
+        assert tdry["data"]["package_info"]["ar_version"] == "B4.91", tdry
+        texec = run_json("transfer", "--execute", "-p", proj)
+        assert texec["ok"] and texec["data"]["executed"] is True, texec
+        assert texec["data"]["probe_after"]["ar_version"] == "B4.91", texec
+        run_json("var", "write", "gAs410Test.Enable=true", "gAs410Test.Input=30", "--execute", "-p", proj)
+        time.sleep(0.5)
+        out = run_json("var", "read", "gAs410Test.Output", "-p", proj)["data"]["values"]["gAs410Test.Output"]
+        assert abs(out - 3.0) < 1e-4, out
+        print("[as410] transfer + reconnect read OK")
+
+        restore = run_json(
+            "var", "write", "gAs410Test.Enable=false", "gAs410Test.Input=0", "gAs410Test.Output=0",
+            "gAs410Test.Name=init", "gAs410Test.Arr[3]=0", "--execute", "-p", proj,
+        )
+        assert all(r["verified"] for r in restore["data"]["results"]), restore
+    finally:
+        print("[as410] stopping ARsim...")
+        run_cli("sim", "stop", "-p", proj, expect_rc=None)
+    print(f"[as410] ALL PASSED in {time.monotonic() - t0:.1f}s")
+
+
 def main() -> int:
     targets = sys.argv[1:] or ["as6"]
     for t in targets:
@@ -189,6 +283,8 @@ def main() -> int:
             run_as6()
         elif t == "as4":
             run_as4()
+        elif t == "as410":
+            run_as410()
         else:
             print(f"Unknown e2e suite: {t}", file=sys.stderr)
             return 2
