@@ -244,6 +244,38 @@ class TestToolchain(unittest.TestCase):
                 scan_state["has_410"] = True
                 self.assertEqual(resolve_build_exe(4, "4.10"), exe_410)
 
+    def test_as4_registry_v_prefix_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            root_412 = root / "CustomAS412"
+            exe_412 = root_412 / "AS412" / "bin-en" / "BR.AS.Build.exe"
+            exe_412.parent.mkdir(parents=True)
+            exe_412.write_bytes(b"")
+
+            root_410 = root / "CustomAS410"
+            exe_410 = root_410 / "AS410" / "bin-en" / "BR.AS.Build.exe"
+            exe_410.parent.mkdir(parents=True)
+            exe_410.write_bytes(b"")
+
+            def fake_uninstall(prefix: str) -> list[Path]:
+                if prefix == "Automation Studio 4":
+                    return [root_412]
+                if prefix == "Automation Studio V4":
+                    return [root_410, root_412]
+                return []
+
+            with (
+                mock.patch("br_plc_toolchain.toolchain._read_uninstall_locations", side_effect=fake_uninstall) as uninst_mock,
+                mock.patch("br_plc_toolchain.toolchain._read_app_path_reg", return_value=None),
+            ):
+                best, builds = toolchain._find_build_exes(4)
+                self.assertEqual(builds.get("4.10"), exe_410)
+                self.assertEqual(builds.get("4.12"), exe_412)
+                self.assertEqual(best, exe_412)
+                called_prefixes = [call.args[0] for call in uninst_mock.call_args_list]
+                self.assertIn("Automation Studio 4", called_prefixes)
+                self.assertIn("Automation Studio V4", called_prefixes)
+
 
 if __name__ == "__main__":
     unittest.main()

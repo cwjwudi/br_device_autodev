@@ -143,7 +143,10 @@ def _find_build_exes(family: int) -> tuple[Path | None, dict[str, Path]]:
         return None, {}
 
     if family == 4:
-        reg_roots = _read_uninstall_locations("Automation Studio 4")
+        reg_roots = _dedup_existing_dirs(
+            _read_uninstall_locations("Automation Studio 4")
+            + _read_uninstall_locations("Automation Studio V4")
+        )
         fallback_roots = _dedup_existing_dirs(
             [
                 Path(r"C:\Program Files\BRAutomation4"),
