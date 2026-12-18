@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -299,16 +301,35 @@ def _validate_cached_entry(raw: Any, family: int) -> ToolchainInfo | None:
     )
 
 
-def _load_config(cfg_path: Path) -> dict[str, Any] | None:
+def _load_config(cfg_path: Path) -> tuple[dict[str, Any] | None, str | None]:
     if not cfg_path.is_file():
-        return None
+        return None, None
     try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+        data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, str(exc)
     if not isinstance(data, dict):
+        return None, f"expected JSON object, got {type(data).__name__}"
+    return data, None
+
+
+def _backup_invalid_config(cfg_path: Path) -> Path | None:
+    """Back up an unparseable toolchain.json to toolchain.json.bak before overwriting."""
+    bak_path = cfg_path.with_name(f"{cfg_path.name}.bak")
+    try:
+        shutil.copy2(cfg_path, bak_path)
+        return bak_path
+    except OSError:
         return None
-    return data
+
+
+def _warn_invalid_config(cfg_path: Path, reason: str, *, backup_path: Path | None = None) -> None:
+    msg = f"warning: failed to parse {cfg_path} ({reason})"
+    if backup_path is not None:
+        msg += f"; backed up original to {backup_path} and regenerating with defaults"
+    else:
+        msg += "; falling back to defaults"
+    print(msg, file=sys.stderr)
 
 
 def _save_config(cfg_path: Path, data: dict[str, Any]) -> None:
@@ -359,8 +380,10 @@ def _parse_daemon_config(raw: Any) -> tuple[DaemonConfig, bool]:
 def load_daemon_config() -> DaemonConfig:
     """Load daemon settings from `<install_root>/.data/toolchain.json`."""
     cfg_path = toolchain_config_path()
-    cfg = _load_config(cfg_path)
+    cfg, load_err = _load_config(cfg_path)
     if cfg is None:
+        if load_err is not None:
+            _warn_invalid_config(cfg_path, load_err)
         return DaemonConfig()
     daemon_cfg, needs_save = _parse_daemon_config(cfg.get("daemon"))
     if needs_save:
@@ -376,7 +399,7 @@ def discover_toolchain(family: int, *, refresh: bool = False) -> ToolchainInfo:
 
     cfg_path = toolchain_config_path()
     key = f"as{family}"
-    existing_cfg = _load_config(cfg_path)
+    existing_cfg, load_err = _load_config(cfg_path)
     daemon_cfg, daemon_needs_save = _parse_daemon_config(
         existing_cfg.get("daemon") if existing_cfg is not None else None
     )
@@ -404,6 +427,10 @@ def discover_toolchain(family: int, *, refresh: bool = False) -> ToolchainInfo:
                 as4 = other_cached
             else:
                 as6 = other_cached
+
+    if load_err is not None:
+        bak_path = _backup_invalid_config(cfg_path)
+        _warn_invalid_config(cfg_path, load_err, backup_path=bak_path)
 
     _save_config(
         cfg_path,

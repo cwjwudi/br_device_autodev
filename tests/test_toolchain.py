@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -97,14 +99,98 @@ class TestToolchain(unittest.TestCase):
                     side_effect=lambda fam: tc4 if fam == 4 else tc6,
                 ) as scan_mock,
             ):
-                res = discover_all()
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    res = discover_all()
                 self.assertEqual(res["as4"]["family"], 4)
                 self.assertEqual(res["as6"]["family"], 6)
                 self.assertEqual(scan_mock.call_count, 2)
 
+                bak_path = cfg_path.with_name("toolchain.json.bak")
+                self.assertTrue(bak_path.is_file())
+                self.assertEqual(bak_path.read_text(encoding="utf-8"), "{bad json")
+                self.assertIn("warning:", err.getvalue())
+                self.assertIn("toolchain.json.bak", err.getvalue())
+
                 scan_mock.reset_mock()
-                discover_all(refresh=True)
+                err2 = io.StringIO()
+                with redirect_stderr(err2):
+                    discover_all(refresh=True)
                 self.assertEqual(scan_mock.call_count, 2)
+                self.assertEqual(err2.getvalue(), "")
+
+    def test_utf8_bom_config_is_loaded_and_preserves_daemon(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".data" / "toolchain.json"
+            cfg_path.parent.mkdir(parents=True)
+
+            exe_410 = root / "AS410" / "bin-en" / "BR.AS.Build.exe"
+            exe_410.parent.mkdir(parents=True)
+            exe_410.write_bytes(b"")
+
+            payload = {
+                "version": 1,
+                "daemon": {"no_daemon": True, "idle_timeout": 120},
+                "as4": {
+                    "family": 4,
+                    "build_exe": str(exe_410),
+                    "pvi_bin": None,
+                    "pvi_dll": None,
+                    "pvitransfer_exe": None,
+                    "builds": {"4.10": str(exe_410)},
+                },
+                "as6": {
+                    "family": 6,
+                    "build_exe": None,
+                    "pvi_bin": None,
+                    "pvi_dll": None,
+                    "pvitransfer_exe": None,
+                    "builds": {},
+                },
+            }
+            # Simulate Windows PowerShell 5.1 Set-Content -Encoding utf8 (UTF-8 with BOM)
+            cfg_path.write_text(json.dumps(payload, indent=2), encoding="utf-8-sig")
+            self.assertTrue(cfg_path.read_bytes().startswith(b"\xef\xbb\xbf"))
+
+            tc4 = ToolchainInfo(4, str(exe_410), None, None, None, {"4.10": str(exe_410)})
+            tc6 = ToolchainInfo(6, None, None, None, None)
+
+            with (
+                mock.patch("br_plc_toolchain.toolchain.toolchain_config_path", return_value=cfg_path),
+                mock.patch(
+                    "br_plc_toolchain.toolchain._scan_toolchain",
+                    side_effect=lambda fam: tc4 if fam == 4 else tc6,
+                ) as scan_mock,
+            ):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    self.assertEqual(load_daemon_config(), DaemonConfig(no_daemon=True, idle_timeout=120.0))
+                    loaded = discover_toolchain(4)
+                self.assertEqual(loaded, tc4)
+                self.assertEqual(scan_mock.call_count, 0)
+                self.assertEqual(err.getvalue(), "")
+                self.assertFalse(cfg_path.with_name("toolchain.json.bak").exists())
+
+                # Refresh on BOM file should still preserve daemon settings
+                discover_all(refresh=True)
+                after_refresh = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+                self.assertEqual(after_refresh["daemon"], {"no_daemon": True, "idle_timeout": 120})
+
+    def test_load_daemon_config_warns_without_overwriting_corrupt_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".data" / "toolchain.json"
+            cfg_path.parent.mkdir(parents=True)
+            cfg_path.write_text("{corrupt", encoding="utf-8")
+
+            with mock.patch("br_plc_toolchain.toolchain.toolchain_config_path", return_value=cfg_path):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    daemon_cfg = load_daemon_config()
+                self.assertEqual(daemon_cfg, DaemonConfig())
+                self.assertIn("warning:", err.getvalue())
+                self.assertEqual(cfg_path.read_text(encoding="utf-8"), "{corrupt")
 
     def test_registry_uninstall_and_app_paths_discovery(self) -> None:
         with tempfile.TemporaryDirectory() as td:
