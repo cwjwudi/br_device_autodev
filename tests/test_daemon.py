@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import threading
 import time
@@ -11,8 +12,23 @@ import uuid
 from multiprocessing.connection import AuthenticationError, Client
 from pathlib import Path
 from typing import Any, Callable
+from unittest import mock
 
-from br_plc_toolchain.daemon import DaemonServer, _connect_and_send, _read_state, compute_fingerprint
+from br_plc_toolchain import build as build_mod
+from br_plc_toolchain import daemon as daemon_mod
+from br_plc_toolchain import pvitransfer as pvitransfer_mod
+from br_plc_toolchain import sim as sim_mod
+from br_plc_toolchain.daemon import (
+    CREATE_BREAKAWAY_FROM_JOB,
+    CREATE_NEW_PROCESS_GROUP,
+    CREATE_NO_WINDOW,
+    DaemonServer,
+    _connect_and_send,
+    _daemon_python_executable,
+    _read_state,
+    _spawn_daemon,
+    compute_fingerprint,
+)
 
 
 class _FakeHost:
@@ -130,6 +146,85 @@ class TestDaemon(unittest.TestCase):
             self.assertFalse(t.is_alive())
             self.assertTrue(host.closed)
             self.assertFalse(sp.exists())
+
+    def test_daemon_python_executable_prefers_pythonw(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            py = root / "python.exe"
+            pyw = root / "pythonw.exe"
+            py.write_bytes(b"")
+            with mock.patch.object(daemon_mod.sys, "executable", str(py)):
+                self.assertEqual(_daemon_python_executable(), str(py))
+                pyw.write_bytes(b"")
+                self.assertEqual(_daemon_python_executable(), str(pyw))
+
+    def test_spawn_daemon_flags_and_startupinfo_no_detached_conflict(self) -> None:
+        detached_process = 0x00000008
+        calls: list[dict[str, Any]] = []
+
+        def _fake_popen(cmd: list[str], **kwargs: Any) -> mock.MagicMock:
+            calls.append({"cmd": cmd, "kwargs": kwargs})
+            if len(calls) == 1:
+                raise OSError("breakaway denied")
+            return mock.MagicMock()
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            py = root / "python.exe"
+            pyw = root / "pythonw.exe"
+            py.write_bytes(b"")
+            pyw.write_bytes(b"")
+            with (
+                mock.patch.object(daemon_mod, "daemon_state_dir", return_value=root),
+                mock.patch.object(daemon_mod.sys, "executable", str(py)),
+                mock.patch.object(daemon_mod.subprocess, "Popen", side_effect=_fake_popen),
+            ):
+                _spawn_daemon(6)
+
+        self.assertEqual(len(calls), 2)
+        first_cmd = calls[0]["cmd"]
+        self.assertEqual(first_cmd[0], str(pyw))
+        self.assertEqual(first_cmd[1:], ["-m", "br_plc_toolchain", "__daemon__", "pvi6"])
+
+        first_flags = calls[0]["kwargs"]["creationflags"]
+        self.assertEqual(first_flags, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+        self.assertEqual(first_flags & detached_process, 0)
+
+        fallback_flags = calls[1]["kwargs"]["creationflags"]
+        self.assertEqual(fallback_flags, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        self.assertEqual(fallback_flags & detached_process, 0)
+
+        for call in calls:
+            si = call["kwargs"]["startupinfo"]
+            if hasattr(subprocess, "STARTUPINFO"):
+                self.assertIsNotNone(si)
+                self.assertTrue(si.dwFlags & subprocess.STARTF_USESHOWWINDOW)
+                self.assertEqual(si.wShowWindow, subprocess.SW_HIDE)
+
+    def test_taskkill_helpers_use_create_no_window(self) -> None:
+        expected_flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        with mock.patch.object(daemon_mod.subprocess, "run") as m_run:
+            daemon_mod._kill_pid(1234)
+            m_run.assert_called_once()
+            self.assertEqual(m_run.call_args.kwargs["creationflags"], expected_flag)
+
+        with mock.patch.object(build_mod.subprocess, "run") as m_run:
+            build_mod._kill_tree(2345)
+            m_run.assert_called_once()
+            self.assertEqual(m_run.call_args.kwargs["creationflags"], expected_flag)
+
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 3456
+        with mock.patch.object(pvitransfer_mod.subprocess, "run") as m_run:
+            pvitransfer_mod._kill_tree(fake_proc)
+            m_run.assert_called_once()
+            self.assertEqual(m_run.call_args.kwargs["creationflags"], expected_flag)
+
+        with mock.patch.object(sim_mod.subprocess, "run") as m_run:
+            sim_mod._kill_pid_tree(4567)
+            m_run.assert_called_once()
+            self.assertEqual(m_run.call_args.kwargs["creationflags"], expected_flag)
 
 
 if __name__ == "__main__":

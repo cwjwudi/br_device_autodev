@@ -20,7 +20,6 @@ from typing import Any, Callable, Iterator
 from br_plc_toolchain import __version__
 from br_plc_toolchain.errors import PlcError
 
-DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NO_WINDOW = 0x08000000
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
@@ -79,6 +78,7 @@ def _kill_pid(pid: int) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
 
@@ -334,6 +334,26 @@ def _ping_state(state: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
+def _daemon_python_executable() -> str:
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe":
+        return str(exe)
+    pythonw = exe.with_name("pythonw.exe")
+    if pythonw.is_file():
+        return str(pythonw)
+    return str(exe)
+
+
+def _hidden_startupinfo() -> Any:
+    startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+    if startupinfo_cls is None:
+        return None
+    si = startupinfo_cls()
+    si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+    si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+    return si
+
+
 def _spawn_daemon(family: int) -> None:
     src_dir = Path(__file__).resolve().parent.parent
     repo_root = src_dir.parent
@@ -341,8 +361,10 @@ def _spawn_daemon(family: int) -> None:
     env = dict(os.environ)
     prev_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{src_dir};{prev_pp}" if prev_pp else str(src_dir)
-    cmd = [sys.executable, "-m", "br_plc_toolchain", "__daemon__", f"pvi{family}"]
-    flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB
+    cmd = [_daemon_python_executable(), "-m", "br_plc_toolchain", "__daemon__", f"pvi{family}"]
+    flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+    fallback_flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    startupinfo = _hidden_startupinfo()
 
     with open(log_path, "ab") as log_fh:
         try:
@@ -355,6 +377,7 @@ def _spawn_daemon(family: int) -> None:
                 stderr=log_fh,
                 close_fds=True,
                 creationflags=flags,
+                startupinfo=startupinfo,
             )
         except OSError:
             subprocess.Popen(
@@ -365,7 +388,8 @@ def _spawn_daemon(family: int) -> None:
                 stdout=log_fh,
                 stderr=log_fh,
                 close_fds=True,
-                creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                creationflags=fallback_flags,
+                startupinfo=startupinfo,
             )
 
 

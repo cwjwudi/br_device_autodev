@@ -29,6 +29,7 @@ def _kill_tree(proc: subprocess.Popen[Any]) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         proc.wait(timeout=2.0)

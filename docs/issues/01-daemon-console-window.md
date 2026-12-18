@@ -1,6 +1,6 @@
 # 1. Issue: 后台 daemon 启动及辅助子进程存在弹出黑屏控制台窗口隐患
 
-- **状态**：Open
+- **状态**：Resolved (2026-12-18)
 - **记录日期**：2026-12-16
 - **影响范围**：Windows 环境下 `plc-cli` 后台 PVI daemon 启动及子进程清理
 
@@ -44,3 +44,13 @@
    - 配合 `subprocess.STARTUPINFO` 设置 `STARTF_USESHOWWINDOW` 与 `SW_HIDE` 作为双保险。
 3. **补齐 `taskkill` 的无窗口标志**：为 `daemon.py`、`build.py`、`pvitransfer.py`、`sim.py` 中所有 `taskkill` 调用补充 `creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)`。
 4. **补充单元测试**：在 `tests/` 下校验 `_spawn_daemon` 构造的 `creationflags` 不再同时包含 `DETACHED_PROCESS` 与 `CREATE_NO_WINDOW`，且清理调用包含 `CREATE_NO_WINDOW`。
+
+## 修复与验证记录（2026-12-18）
+
+- **代码修改**：
+  - `src/br_plc_toolchain/daemon.py`：移除 `DETACHED_PROCESS`，`_spawn_daemon()` 统一使用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`（fallback 为 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`）；新增 `_daemon_python_executable()` 优先选用同目录 `pythonw.exe` 并回退到 `sys.executable`；新增 `_hidden_startupinfo()` 传入 `STARTF_USESHOWWINDOW` + `SW_HIDE`；`_kill_pid()` 补充 `creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)`。
+  - `src/br_plc_toolchain/build.py`、`src/br_plc_toolchain/pvitransfer.py`、`src/br_plc_toolchain/sim.py`：为各自 `taskkill` 清理调用补充 `creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)`。
+  - `tests/test_daemon.py`：新增 `test_daemon_python_executable_prefers_pythonw`、`test_spawn_daemon_flags_and_startupinfo_no_detached_conflict`、`test_taskkill_helpers_use_create_no_window` 3 项单元测试。
+- **验证结果**：
+  - 全量单元测试 `python -m unittest discover -s tests -p "test_*.py" -v` 通过（66/66）。
+  - 本机 Windows 实测 `_daemon_python_executable()` 命中 `pythonw.exe`，结合 `_hidden_startupinfo()` (`dwFlags=1, wShowWindow=0`) 与 `CREATE_NO_WINDOW` 启动子进程无弹窗且 `stdout`/`stderr` 正常重定向写入日志文件。
