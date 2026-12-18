@@ -91,3 +91,9 @@ plc-cli.cmd
 2. 导出 `register(subparsers, common_parents)` 函数，在其中注册子命令并设置 `_cmd`、`_timeout`、`_handler`。
 3. 扩展可直接复用 `cli.py` 的目标解析与 `_online_request`，以及 `policy.py` 的策略校验。
 4. 删掉或移走该扩展文件时，CLI 会自动不再暴露对应命令，主流程不受任何影响（参考 `src/br_plc_toolchain/ext/cotrace.py`）。
+
+## 7. 已知限制
+
+- **PVI 试用版 2 小时锁定**：本机 PVI 4.12 / PVI 6 试用版超过 2 小时无授权会自动锁定，导致新客户端超时（`12059`），需通过外部看门狗或手动重启 `PviMan.exe` / `Pvi6Man.exe`。
+- **Job Object 子进程隔离**：在启用了不可 breakaway 的 Job Object 的自动化终端中，跨命令常驻的 ARsim / daemon 可能在单条命令结束时随 Job 被回收；自动化脚本应在单会话中编排或使用 `sim start --foreground`。
+- **结构体写入**：`var write` 不直接支持写入整个结构体（返回 `STRUCT_WRITE_UNSUPPORTED`），需逐个写叶子成员；结构体读取展开上限为 256 个叶子。
