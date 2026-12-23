@@ -6,7 +6,7 @@ import os
 import re
 import uuid
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from br_plc_toolchain import pvitransfer
@@ -131,6 +131,65 @@ def parse_csvx(text: str, module_name: str, warnings: list[str] | None = None) -
     return entries
 
 
+_ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
+_BR_PLC_MARKER_RE = re.compile(r"[\\/](br-plc[\\/].*)$", re.IGNORECASE)
+
+
+def redact_path(path: str | Path) -> str:
+    """Redact local user/absolute path prefixes while keeping troubleshooting identifiers."""
+    raw = str(path)
+    if not raw:
+        return raw
+
+    raw_norm = os.path.normpath(raw)
+    raw_cmp = os.path.normcase(raw_norm)
+
+    candidates: list[tuple[str, str]] = []
+    for env_key, token in (
+        ("LOCALAPPDATA", "<LOCALAPPDATA>"),
+        ("APPDATA", "<APPDATA>"),
+        ("USERPROFILE", "<HOME>"),
+    ):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            candidates.append((val, token))
+    try:
+        home_val = str(Path.home())
+    except RuntimeError:
+        home_val = ""
+    if home_val:
+        candidates.append((home_val, "<HOME>"))
+
+    norm_candidates: list[tuple[str, str, str]] = []
+    for prefix, token in candidates:
+        p_norm = os.path.normpath(prefix)
+        p_cmp = os.path.normcase(p_norm)
+        if not p_cmp:
+            continue
+        norm_candidates.append((p_norm, p_cmp, token))
+    norm_candidates.sort(key=lambda item: len(item[1]), reverse=True)
+
+    for _p_norm, p_cmp, token in norm_candidates:
+        if raw_cmp == p_cmp:
+            return token
+        if raw_cmp.startswith(p_cmp):
+            tail = raw_norm[len(p_cmp) :]
+            if p_cmp.endswith(("\\", "/")) or tail.startswith(("\\", "/")):
+                cleaned_tail = tail.lstrip("\\/")
+                return f"{token}\\{cleaned_tail}"
+
+    if _ABS_PATH_RE.match(raw_norm):
+        m = _BR_PLC_MARKER_RE.search(raw_norm)
+        if m:
+            return m.group(1)
+        return PureWindowsPath(raw_norm).name or raw_norm
+    return raw
+
+
+def _format_path(path: str | Path, *, redact_paths: bool) -> str:
+    return redact_path(path) if redact_paths else str(path)
+
+
 def read_logger(
     target: TargetInfo,
     pvi_family: int,
@@ -139,6 +198,7 @@ def read_logger(
     level: str | None = None,
     count: int = 50,
     timeout: float = 120.0,
+    redact_paths: bool = True,
 ) -> dict[str, Any]:
     mod_list = list(modules) if modules else list(DEFAULT_MODULES)
     for m in mod_list:
@@ -158,8 +218,9 @@ def read_logger(
     pil_lines.append("ClearError")
 
     res = pvitransfer.run(pil_lines, pvi_family=pvi_family, timeout=timeout)
+    log_ref = _format_path(res["log_path"], redact_paths=redact_paths)
     if res["completion"] == "timeout":
-        raise PlcError("PVITRANSFER_TIMEOUT", f"Logger read timed out for {target.ip}", data={"log": res["log_path"]})
+        raise PlcError("PVITRANSFER_TIMEOUT", f"Logger read timed out for {target.ip}", data={"log": log_ref})
 
     warnings: list[str] = []
     mod_status: dict[str, Any] = {}
@@ -176,7 +237,11 @@ def read_logger(
                 txt = raw.decode("mbcs", errors="replace")
             parsed = parse_csvx(txt, m, warnings)
             all_entries.extend(parsed)
-            mod_status[m] = {"ok": True, "count": len(parsed), "file": str(fp)}
+            mod_status[m] = {
+                "ok": True,
+                "count": len(parsed),
+                "file": _format_path(fp, redact_paths=redact_paths),
+            }
             any_ok = True
         else:
             mod_status[m] = {"ok": False, "error": f"Failed to export logger module '{m}'"}
@@ -185,7 +250,7 @@ def read_logger(
         raise PlcError(
             "PVITRANSFER_FAILED",
             f"Failed to read any logger module from {target.ip}",
-            data={"modules": mod_status, "log": res["log_path"]},
+            data={"modules": mod_status, "log": log_ref},
         )
 
     if level:
@@ -200,7 +265,7 @@ def read_logger(
         "modules": mod_status,
         "total": len(all_entries),
         "entries": limited,
-        "log": res["log_path"],
+        "log": log_ref,
     }
     if warnings:
         out["_warnings"] = warnings

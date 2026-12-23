@@ -53,10 +53,11 @@
 ### `logger read`
 
 ```powershell
-.\plc-cli.cmd logger read [-p PATH] [-t TARGET | --ip ADDR] [--module NAME]... [--level info|warning|error] [--count N]
+.\plc-cli.cmd logger read [-p PATH] [-t TARGET | --ip ADDR] [--module NAME]... [--level info|warning|error] [--count N] [--redact-paths | --no-redact-paths]
 ```
 
 - 默认超时：120 s；默认读取 `$arlogsys` 与 `$arlogusr`，默认返回最近 50 条（按时间倒序）。
+- 默认开启路径脱敏（`--redact-paths`），将返回结果及错误 `data` 中 `file` / `log` 字段的本机用户目录前缀替换为 `<LOCALAPPDATA>` / `<HOME>`（其他绝对路径仅保留 `br-plc\...` 相对标识或文件名）；如需本机调试用原始绝对路径，可加 `--no-redact-paths`。
 - 模块名包含 `safe`（不区分大小写）一律拒绝（退出码 3）。
 
 ## 在线控制器与变量（经 daemon）

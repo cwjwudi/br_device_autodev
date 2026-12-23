@@ -76,7 +76,7 @@ B&R Automation Studio（AS4 / AS6）与 PVI 的零依赖 Windows 自动化命令
 | `var list [TASK] [--filter GLOB]` | 列出全局变量或指定任务的变量名 | 30 s |
 | `var read VAR... [--watch] [--interval MS] [--duration S] [--count N]` | 同步读变量（结构体自动展开叶子）或进入变更订阅 | 30 s（watch 不限） |
 | `var write VAR=VALUE... [--execute]` | 预检类型/可写性/策略；加 `--execute` 逐个写入并回读校验 | 30 s |
-| `logger read [--module NAME]... [--level info\|warning\|error] [--count N]` | 导出并合并 `$arlogsys`、`$arlogusr` 等日志（拒绝含 `safe` 的模块） | 120 s |
+| `logger read [--module NAME]... [--level info\|warning\|error] [--count N] [--redact-paths\|--no-redact-paths]` | 导出并合并 `$arlogsys`、`$arlogusr` 等日志（默认脱敏本机路径，拒绝含 `safe` 的模块） | 120 s |
 | `daemon status` | 列出运行中的 PVI daemon（家族、PID、目标、订阅数） | 10 s |
 | `daemon stop [--pvi {4,6}]` | 停止全部或指定家族的 daemon | 15 s |
 | `cotrace status\|run\|parse ...` | CoTrace 高速录波扩展命令（自动从 `ext/` 加载） | — |

@@ -257,6 +257,7 @@ def _handle_logger_read(args: argparse.Namespace) -> dict[str, Any]:
         level=args.level,
         count=int(args.count),
         timeout=float(args.timeout or 120.0),
+        redact_paths=bool(args.redact_paths),
     )
 
 
@@ -377,6 +378,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_log_read.add_argument("--module", dest="modules", action="append", default=None)
     p_log_read.add_argument("--level", choices=["info", "warning", "error"], default=None)
     p_log_read.add_argument("--count", type=int, default=50)
+    p_log_read.add_argument(
+        "--redact-paths",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Redact local user/absolute paths in file and log fields (default: on)",
+    )
     p_log_read.set_defaults(_cmd="logger read", _timeout=120.0, _handler=_handle_logger_read)
 
     # daemon
