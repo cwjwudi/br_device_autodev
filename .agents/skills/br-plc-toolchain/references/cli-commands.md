@@ -2,6 +2,8 @@
 
 入口：`.\plc-cli.cmd <命令> [选项]`
 
+> **Windows Python 调用提示**：`plc-cli` 实际入口为 `plc-cli.cmd`，直接 `subprocess.run(["plc-cli", ...])` 会触发 `[WinError 2]`。在 Python 中应使用 `shutil.which("plc-cli")` 解析完整路径，或显式传入 `plc-cli.cmd`（或复用下游封装）。
+
 ## 全局选项（可置于任意位置）
 
 - `-p, --project PATH`：工程目录或 `.apj` 文件，默认从当前目录向上查找。
@@ -95,8 +97,13 @@
 ```
 
 - 变量语法：全局变量 `name`，任务变量 `Task:name`，成员与下标直接拼接（如 `gScaleTest.Parameters.InMin`、`Main:arr[3]`）。
-- 同步读（默认超时 30 s）：结构体自动展开为叶子成员（上限 256 个）；任一变量失败则 `ok: false`（退出码 1），同时在 `data.values` 中返回成功部分。
-- `--watch`：按刷新周期 `--interval`（默认 100 ms，最小 1 ms）订阅变化，到达 `--duration`、达到 `--count`、Ctrl+C 或目标断开时结束。
+- **JSON 返回结构**：同步读（默认超时 30 s）将值放在 `data.values[var_name]`（而非 `data.value`），类型放在 `data.types[var_name]`，错误放在 `data.errors[var_name]`。结构体自动展开为叶子成员（上限 256 个）；任一变量失败则 `ok: false`（退出码 1），同时在 `data.values` 中返回成功部分。
+- **禁止轮询反模式**：不要在脚本循环中反复启动单次 `plc-cli var read` 做采样（进程启动开销会把间隔拖到约 `0.67 ~ 0.77 s`），连续监控应改用 `var read --watch --interval MS --duration S --json`。
+- **`--watch` 边界与三档分工**：
+  - 单次读写：`var read` / `var write --execute`。
+  - 连续监控 / 低速变化：`var read --watch`（默认 `--interval 100` ms，最小 1 ms；到达 `--duration`、达到 `--count`、Ctrl+C 或目标断开时结束）。底层经 daemon 长连接为每个叶子建立 `RF={interval}` + `EV=ed` 订阅，是**变化触发、逐叶子推送、非同周期原子快照**。
+  - 高速确定性轨迹 / 同周期对齐：`cotrace` 或在 PLC 侧做周期锁存。
+- `--watch --json` 先逐行输出样本 JSON（`{"t": ..., "var": ..., "value": ...}`），最后一行输出 `ok: true` 的汇总信封。
 
 ### `var write`
 
@@ -105,8 +112,9 @@
 ```
 
 - 默认超时：30 s。按第一个 `=` 拆分；`VALUE` 先按 JSON 解析，失败时按字符串处理并按目标变量类型转换。
+- **默认预演契约**：不加 `--execute` 时仅完成类型/可写性/策略预检，返回 `ok: true` 且 `data.executed: false`（含 `data.planned`），不会真正写入控制器；加 `--execute` 后才逐个写入并回读校验（返回 `data.executed: true` 与 `data.results`）。
 - 写结构体本身报 `STRUCT_WRITE_UNSUPPORTED`（退出码 2），需逐个写叶子成员。
-- 所有变量先完成类型/可写性/策略预检，任一失败则全部不写；加 `--execute` 时逐个写入并回读校验。
+- 所有变量先完成预检，任一失败则全部不写。
 
 ## Daemon 管理
 

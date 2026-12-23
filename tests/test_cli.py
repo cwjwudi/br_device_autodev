@@ -111,6 +111,58 @@ class TestCliSkeleton(unittest.TestCase):
         txt = render_text("var read", {"values": {"x": 10}, "types": {"x": "i32"}})
         self.assertEqual(txt, "x = 10  (i32)")
 
+    def _help_text(self, argv: list[str]) -> str:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            with self.assertRaises(SystemExit) as ctx:
+                main([*argv, "--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        return " ".join(out.getvalue().split())
+
+    def test_cli_help_descriptions_present(self) -> None:
+        root_help = self._help_text([])
+        self.assertIn("watch", root_help)
+        self.assertIn("List, read, watch, or write PLC variables", root_help)
+
+        var_read_help = self._help_text(["var", "read"])
+        for opt, kw in (
+            ("--watch", "RF + EV=ed"),
+            ("--interval", "milliseconds"),
+            ("--duration", "seconds"),
+            ("--count", "samples"),
+        ):
+            self.assertIn(opt, var_read_help)
+            self.assertIn(kw, var_read_help)
+
+        var_write_help = self._help_text(["var", "write"])
+        self.assertIn("--execute", var_write_help)
+        self.assertIn("executed=false", var_write_help)
+
+        build_help = self._help_text(["build"])
+        for opt, kw in (
+            ("--rebuild", "rebuild"),
+            ("--ruc", "RUC"),
+            ("--sim", "ARsim"),
+        ):
+            self.assertIn(opt, build_help)
+            self.assertIn(kw, build_help)
+
+        logger_help = self._help_text(["logger", "read"])
+        for opt, kw in (
+            ("--module", "repeatable"),
+            ("--level", "severity"),
+            ("--count", "entries"),
+            ("--redact-paths", "Redact"),
+        ):
+            self.assertIn(opt, logger_help)
+            self.assertIn(kw, logger_help)
+
+        transfer_help = self._help_text(["transfer"])
+        self.assertIn("executed=false", transfer_help)
+
+        restart_help = self._help_text(["plc", "restart"])
+        self.assertIn("executed=false", restart_help)
+
 
 if __name__ == "__main__":
     unittest.main()

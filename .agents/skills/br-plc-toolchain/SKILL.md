@@ -15,27 +15,33 @@ description: B&R Automation Studio (AS4/AS6) and PVI zero-dependency CLI toolcha
    .\plc-cli.cmd sim start -p <proj> --json
    ```
    AS4 工程修改 `Hardware.hw` 中的仿真 IP（`SimulationIPAddress`；`PC_any` 为 `IF3` 的 `InternetAddress`）后也必须重新构建，否则 `sim start` 会拒绝启动。
-2. **所有变更类命令默认是预演，真正执行必须加 `--execute`**：
+2. **所有变更类命令默认是预演（返回 `ok: true` 且 `executed: false`），真正执行必须加 `--execute`**：
    - `var write VAR=VAL... --execute`
    - `plc restart warm|cold --execute`
    - `transfer --execute`
    - `cotrace run ... --execute`
-   不确定影响时先不加 `--execute` 预检（退出码 0 表示通过，3 表示策略拒绝）。
-3. **订阅（`--watch`）一定要带 `--duration` 或 `--count`**：
+   不确定影响时先不加 `--execute` 预检（退出码 0 表示通过，3 表示策略拒绝）。不要仅看 `ok: true` 就认为写入或下载已生效，务必确认 `data.executed === true`。
+3. **禁止在脚本循环中反复启动单次 `var read` 做轮询；连续观测请用 `--watch`（并带 `--duration` 或 `--count`）**：
    ```powershell
    .\plc-cli.cmd var read <var> --watch --interval 100 --duration 5 -p <proj> --json
    ```
-   避免无上限阻塞终端。高频 1 ms 级采样请使用 `cotrace`。
-4. **ARsim 启动后进入 `SERV` 状态时，执行温重启**：
+   反复拉起子进程会叠加进程启动开销（实测间隔约 0.67 ~ 0.77 s），应按三档场景选工具：
+   - **单次读写**：`var read` / `var write --execute`；
+   - **连续监控 / 低速变化**：`var read --watch`（底层经 daemon 长连接使用 PVI `RF={interval}` + `EV=ed`，**变化触发、逐叶子推送、非同周期原子快照**）；
+   - **高速确定性轨迹 / 同周期对齐**：`cotrace` 或在 PLC 侧做周期锁存。
+4. **关键 JSON 与调用契约**：
+   - `var read --json`：变量值位于 `data.values[var_name]`（不是 `data.value`），类型在 `data.types[var_name]`，失败项在 `data.errors[var_name]`。
+   - Windows 上 Python 调用：`subprocess.run(["plc-cli", ...])` 会报 `[WinError 2]`（实际入口是 `plc-cli.cmd`），请先用 `shutil.which("plc-cli")` 解析或直接传 `plc-cli.cmd` 路径（或复用下游封装）。
+5. **ARsim 启动后进入 `SERV` 状态时，执行温重启**：
    先用 `plc info` 检查 `run_state`；若为 `SERV`，执行：
    ```powershell
    .\plc-cli.cmd plc restart warm --execute -p <proj> --json
    ```
-5. **绝不触碰非本次启动的 ARsim 或 PVI 管理器**：
+6. **绝不触碰非本次启动的 ARsim 或 PVI 管理器**：
    - 只用 `plc-cli sim stop -p <proj>` 停止自己启动的仿真实例；
    - 严禁手动结束本机其他项目的 `ar000loader.exe`、`PviMan.exe`、`Pvi6Man.exe`；
    - 严禁对未经配置的非 `127.x` 实机 IP 执行写入、重启或下载。
-6. **任务结束时清理资源**：
+7. **任务结束时清理资源**：
    验证完成后调用 `plc-cli sim stop -p <proj>` 与 `plc-cli daemon stop`，用 `sim status` / `daemon status` 确认无残留。
 
 ## 常见排错速查

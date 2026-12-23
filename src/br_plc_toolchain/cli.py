@@ -307,9 +307,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # build
     p_build = sub.add_parser("build", parents=[common], help="Build AS project")
-    p_build.add_argument("--rebuild", action="store_true", default=False)
-    p_build.add_argument("--ruc", action="store_true", default=False)
-    p_build.add_argument("--sim", action="store_true", default=False)
+    p_build.add_argument("--rebuild", action="store_true", default=False, help="Force full rebuild of the configuration")
+    p_build.add_argument("--ruc", action="store_true", default=False, help="Generate RUC transfer package")
+    p_build.add_argument("--sim", action="store_true", default=False, help="Build simulation configuration (ARsim)")
     p_build.add_argument("--as-version", default=None, help="Override Automation Studio version (e.g. 4.10, 4.12)")
     p_build.add_argument(
         "--wait-lock",
@@ -335,7 +335,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     # transfer
     p_xfer = sub.add_parser("transfer", parents=[common], help="Inspect or download RUC package")
-    p_xfer.add_argument("--execute", action="store_true", default=False)
+    p_xfer.add_argument(
+        "--execute",
+        action="store_true",
+        default=False,
+        help="Actually download the RUC package (omit for dry-run; returns executed=false)",
+    )
     p_xfer.add_argument("--package", default=None, help="Override RUC package zip path")
     p_xfer.set_defaults(_cmd="transfer", _timeout=300.0, _handler=_handle_transfer)
 
@@ -347,11 +352,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_plc_restart = plc_sub.add_parser("restart", parents=[common], help="Warm or cold restart PLC")
     p_plc_restart.add_argument("mode", choices=["warm", "cold"])
-    p_plc_restart.add_argument("--execute", action="store_true", default=False)
+    p_plc_restart.add_argument(
+        "--execute",
+        action="store_true",
+        default=False,
+        help="Actually restart the PLC (omit for dry-run; returns executed=false)",
+    )
     p_plc_restart.set_defaults(_cmd="plc restart", _timeout=120.0, _handler=_handle_plc_restart)
 
     # var
-    p_var = sub.add_parser("var", parents=[common], help="List, read, or write PLC variables")
+    p_var = sub.add_parser("var", parents=[common], help="List, read, watch, or write PLC variables")
     var_sub = p_var.add_subparsers(dest="_sub", metavar="SUBCOMMAND")
     p_var_list = var_sub.add_parser("list", parents=[common], help="List global or task variables")
     p_var_list.add_argument("task", nargs="?", default=None)
@@ -360,24 +370,65 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_var_read = var_sub.add_parser("read", parents=[common], help="Read or watch PLC variables")
     p_var_read.add_argument("vars", nargs="+", metavar="VAR")
-    p_var_read.add_argument("--watch", action="store_true", default=False)
-    p_var_read.add_argument("--interval", type=int, default=100)
-    p_var_read.add_argument("--duration", type=float, default=None)
-    p_var_read.add_argument("--count", type=int, default=None)
+    p_var_read.add_argument(
+        "--watch",
+        action="store_true",
+        default=False,
+        help="Stream changes over daemon PVI subscription (RF + EV=ed; use instead of polling loops)",
+    )
+    p_var_read.add_argument(
+        "--interval",
+        type=int,
+        default=100,
+        help="Watch refresh period in milliseconds (default: 100, min: 1)",
+    )
+    p_var_read.add_argument(
+        "--duration",
+        type=float,
+        default=None,
+        help="Stop watch after this many seconds",
+    )
+    p_var_read.add_argument(
+        "--count",
+        type=int,
+        default=None,
+        help="Stop watch after emitting this many samples",
+    )
     p_var_read.set_defaults(_cmd="var read", _timeout=30.0, _handler=_handle_var_read)
 
     p_var_write = var_sub.add_parser("write", parents=[common], help="Write PLC variables")
     p_var_write.add_argument("assignments", nargs="+", metavar="VAR=VALUE")
-    p_var_write.add_argument("--execute", action="store_true", default=False)
+    p_var_write.add_argument(
+        "--execute",
+        action="store_true",
+        default=False,
+        help="Actually write variables (omit for dry-run; returns ok=true, executed=false)",
+    )
     p_var_write.set_defaults(_cmd="var write", _timeout=30.0, _handler=_handle_var_write)
 
     # logger
     p_log = sub.add_parser("logger", parents=[common], help="Read PLC logger modules")
     log_sub = p_log.add_subparsers(dest="_sub", metavar="SUBCOMMAND")
     p_log_read = log_sub.add_parser("read", parents=[common], help="Read and filter logger entries")
-    p_log_read.add_argument("--module", dest="modules", action="append", default=None)
-    p_log_read.add_argument("--level", choices=["info", "warning", "error"], default=None)
-    p_log_read.add_argument("--count", type=int, default=50)
+    p_log_read.add_argument(
+        "--module",
+        dest="modules",
+        action="append",
+        default=None,
+        help="Logger module to read (repeatable; default: $arlogsys, $arlogusr)",
+    )
+    p_log_read.add_argument(
+        "--level",
+        choices=["info", "warning", "error"],
+        default=None,
+        help="Filter entries by normalized severity level",
+    )
+    p_log_read.add_argument(
+        "--count",
+        type=int,
+        default=50,
+        help="Maximum entries to return, newest first (default: 50)",
+    )
     p_log_read.add_argument(
         "--redact-paths",
         action=argparse.BooleanOptionalAction,
