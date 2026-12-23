@@ -180,7 +180,7 @@ class DaemonServer:
             while not self._stop_ev.is_set():
                 try:
                     conn = self._listener.accept()
-                except (OSError, AuthenticationError):
+                except (OSError, EOFError, AuthenticationError):
                     if self._stop_ev.is_set():
                         break
                     continue
@@ -191,17 +191,13 @@ class DaemonServer:
 
     def stop(self) -> None:
         self._stop_ev.set()
-        # Wake blocking accept() by briefly connecting to our own pipe
+        # Wake blocking accept() without auth handshake so stop() cannot block
+        # forever in answer_challenge() if serve_forever() has already exited.
         try:
-            c = Client(self.address, family="AF_PIPE", authkey=self.authkey)
+            c = Client(self.address, family="AF_PIPE")
             c.close()
         except Exception:
             pass
-        if self._listener is not None:
-            try:
-                self._listener.close()
-            except Exception:
-                pass
 
     def _watchdog(self) -> None:
         while not self._stop_ev.wait(timeout=0.5):
@@ -213,6 +209,12 @@ class DaemonServer:
                 return
 
     def _cleanup(self) -> None:
+        if self._listener is not None:
+            try:
+                self._listener.close()
+            except Exception:
+                pass
+            self._listener = None
         if self._host is not None:
             try:
                 self._host.close()

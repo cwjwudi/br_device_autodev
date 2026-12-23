@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 import uuid
-from multiprocessing.connection import AuthenticationError, Client
+from multiprocessing.connection import AuthenticationError, Client, Listener
 from pathlib import Path
 from typing import Any, Callable
 from unittest import mock
@@ -112,6 +112,70 @@ class TestDaemon(unittest.TestCase):
             finally:
                 srv.stop()
                 t.join(timeout=3.0)
+                self.assertFalse(t.is_alive())
+                self.assertIsNone(srv._listener)
+
+    def test_stop_after_serve_loop_exited_does_not_deadlock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            srv, t, sp, _ = self._start_server(Path(td))
+            st = _read_state(sp)
+            assert st is not None
+            with self.assertRaises((AuthenticationError, OSError, EOFError)):
+                Client(st["address"], family="AF_PIPE", authkey=b"wrong-key-0000000000000000000000")
+            # Simulate serve_forever() observing _stop_ev and exiting before stop() connects.
+            srv._stop_ev.set()
+            try:
+                c = Client(st["address"], family="AF_PIPE")
+                c.close()
+            except OSError:
+                pass
+            t.join(timeout=3.0)
+            self.assertFalse(t.is_alive())
+            self.assertIsNone(srv._listener)
+
+            done = threading.Event()
+
+            def _call_stop() -> None:
+                srv.stop()
+                done.set()
+
+            stopper = threading.Thread(target=_call_stop, daemon=True)
+            stopper.start()
+            self.assertTrue(done.wait(timeout=2.0))
+
+            # Also guard the narrower race where _listener is still open after loop exit.
+            orphan_addr = rf"\\.\pipe\br-plc-orphan-{uuid.uuid4().hex[:8]}"
+            orphan_srv = DaemonServer(
+                6,
+                host_factory=_FakeHost,
+                address=orphan_addr,
+                state_path=Path(td) / "orphan.json",
+                exit_process=False,
+                fingerprint="fp1",
+            )
+            orphan_listener = Listener(orphan_addr, family="AF_PIPE", authkey=orphan_srv.authkey)
+            try:
+                orphan_done = threading.Event()
+                threading.Thread(target=lambda: (orphan_srv.stop(), orphan_done.set()), daemon=True).start()
+                self.assertTrue(orphan_done.wait(timeout=2.0))
+            finally:
+                orphan_listener.close()
+
+    def test_eof_during_handshake_keeps_server_alive(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            srv, t, sp, _ = self._start_server(Path(td))
+            try:
+                st = _read_state(sp)
+                assert st is not None
+                raw = Client(st["address"], family="AF_PIPE")
+                raw.close()
+                res = _connect_and_send(st, {"op": "read", "target": {"ip": "127.0.0.2"}, "args": {"vars": ["x"]}})
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["data"]["echo_op"], "read")
+            finally:
+                srv.stop()
+                t.join(timeout=3.0)
+                self.assertFalse(t.is_alive())
 
     def test_watch_client_disconnect_stops_server(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -128,6 +192,8 @@ class TestDaemon(unittest.TestCase):
             finally:
                 srv.stop()
                 t.join(timeout=3.0)
+                self.assertFalse(t.is_alive())
+                self.assertIsNone(srv._listener)
 
     def test_fingerprint_changes_on_mtime(self) -> None:
         with tempfile.TemporaryDirectory() as td:
