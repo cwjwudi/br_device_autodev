@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
+import os
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -170,11 +173,189 @@ class TestSim(unittest.TestCase):
                 sim, "_read_ruc_package_info", return_value={"is_simulation": True}
             ), mock.patch.object(sim, "is_port_listening", return_value=True), mock.patch.object(
                 sim, "_load_record", return_value=None
+            ), mock.patch.object(
+                sim, "list_tcp_listeners", return_value=[("127.0.0.1", 4321)]
+            ), mock.patch.object(
+                sim, "query_process_image", return_value=None
             ):
                 with self.assertRaises(PlcError) as ctx:
                     sim.sim_start(proj, "Config1", target)
                 self.assertEqual(ctx.exception.code, "SIM_IP_OCCUPIED")
                 self.assertIn("IF3 InternetAddress", ctx.exception.hint or "")
+                self.assertIn("127.0.0.1:11169, PID 4321", ctx.exception.hint or "")
+
+    def test_sim_start_occupied_port_wildcard_hint_for_as6(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ruc = root / "Binaries" / "Config1" / "PC" / "RUCPackage" / "RUCPackage.zip"
+            ruc.parent.mkdir(parents=True)
+            ruc.write_bytes(b"zip")
+            (root / "Physical" / "Config1" / "PC").mkdir(parents=True)
+            (root / "Physical" / "Config1" / "PC" / "Cpu.pkg").write_text("<Cpu/>", encoding="utf-8")
+            proj = ProjectInfo(root=root, apj=root / "a.apj", family="AS6", configs=("Config1",), active_config="Config1")
+            target = TargetInfo("arsim", "127.0.0.2", "arsim")
+
+            with mock.patch.object(sim, "check_sim"), mock.patch.object(
+                sim, "_read_ruc_package_info", return_value={"is_simulation": True}
+            ), mock.patch.object(sim, "is_port_listening", return_value=True), mock.patch.object(
+                sim, "_load_record", return_value=None
+            ), mock.patch.object(
+                sim, "list_tcp_listeners", return_value=[("0.0.0.0", 4321)]
+            ), mock.patch.object(
+                sim, "query_process_image", return_value=r"C:\BR\ar000loader.exe"
+            ):
+                with self.assertRaises(PlcError) as ctx:
+                    sim.sim_start(proj, "Config1", target)
+                exc = ctx.exception
+                self.assertEqual(exc.code, "SIM_IP_OCCUPIED")
+                self.assertEqual(exc.exit_code, 4)
+                hint = exc.hint or ""
+                self.assertIn("Wildcard listener", hint)
+                self.assertIn("0.0.0.0:11169", hint)
+                self.assertIn("PID 4321", hint)
+                self.assertIn(r"C:\BR\ar000loader.exe", hint)
+                self.assertIn("127.x", hint)
+                self.assertNotIn("Choose another 127.x", hint)
+                self.assertNotIn("another 127.x", hint.lower())
+                self.assertEqual(
+                    exc.data,
+                    {
+                        "listeners": [
+                            {
+                                "local_ip": "0.0.0.0",
+                                "local_port": 11169,
+                                "pid": 4321,
+                                "exe": r"C:\BR\ar000loader.exe",
+                            }
+                        ]
+                    },
+                )
+
+    def test_sim_start_occupied_port_wildcard_hint_for_as4(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ruc = root / "Binaries" / "Config1" / "PC" / "RUCPackage" / "RUCPackage.zip"
+            ruc.parent.mkdir(parents=True)
+            ruc.write_bytes(b"zip")
+            (root / "Physical" / "Config1" / "PC").mkdir(parents=True)
+            (root / "Physical" / "Config1" / "PC" / "Cpu.pkg").write_text("<Cpu/>", encoding="utf-8")
+            proj = ProjectInfo(root=root, apj=root / "a.apj", family="AS4", configs=("Config1",), active_config="Config1")
+            target = TargetInfo("arsim", "127.0.0.2", "arsim")
+
+            with mock.patch.object(sim, "check_sim"), mock.patch.object(
+                sim, "_read_ruc_package_info", return_value={"is_simulation": True}
+            ), mock.patch.object(sim, "is_port_listening", return_value=True), mock.patch.object(
+                sim, "_load_record", return_value=None
+            ), mock.patch.object(
+                sim, "list_tcp_listeners", return_value=[("0.0.0.0", 4321)]
+            ), mock.patch.object(
+                sim, "query_process_image", return_value=None
+            ):
+                with self.assertRaises(PlcError) as ctx:
+                    sim.sim_start(proj, "Config1", target)
+                exc = ctx.exception
+                self.assertEqual(exc.code, "SIM_IP_OCCUPIED")
+                hint = exc.hint or ""
+                self.assertIn("Wildcard listener", hint)
+                self.assertIn("0.0.0.0:11169, PID 4321", hint)
+                self.assertIn("will not bypass it", hint)
+                self.assertIn("IF3 InternetAddress", hint)
+
+    def test_sim_start_occupied_port_wildcard_and_exact_prefers_wildcard_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ruc = root / "Binaries" / "Config1" / "PC" / "RUCPackage" / "RUCPackage.zip"
+            ruc.parent.mkdir(parents=True)
+            ruc.write_bytes(b"zip")
+            (root / "Physical" / "Config1" / "PC").mkdir(parents=True)
+            (root / "Physical" / "Config1" / "PC" / "Cpu.pkg").write_text("<Cpu/>", encoding="utf-8")
+            proj = ProjectInfo(root=root, apj=root / "a.apj", family="AS6", configs=("Config1",), active_config="Config1")
+            target = TargetInfo("arsim", "127.0.0.2", "arsim")
+
+            with mock.patch.object(sim, "check_sim"), mock.patch.object(
+                sim, "_read_ruc_package_info", return_value={"is_simulation": True}
+            ), mock.patch.object(sim, "is_port_listening", return_value=True), mock.patch.object(
+                sim, "_load_record", return_value=None
+            ), mock.patch.object(
+                sim, "list_tcp_listeners", return_value=[("127.0.0.2", 5678), ("0.0.0.0", 4321)]
+            ), mock.patch.object(
+                sim, "query_process_image", return_value=None
+            ):
+                with self.assertRaises(PlcError) as ctx:
+                    sim.sim_start(proj, "Config1", target)
+                exc = ctx.exception
+                self.assertEqual(exc.code, "SIM_IP_OCCUPIED")
+                hint = exc.hint or ""
+                self.assertIn("Wildcard listener", hint)
+                self.assertIn("also bound: 127.0.0.2:11169, PID 5678", hint)
+                self.assertNotIn("another 127.x", hint.lower())
+                assert exc.data is not None
+                self.assertEqual(len(exc.data["listeners"]), 2)
+
+    def test_sim_start_occupied_port_exact_hint_for_as6(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ruc = root / "Binaries" / "Config1" / "PC" / "RUCPackage" / "RUCPackage.zip"
+            ruc.parent.mkdir(parents=True)
+            ruc.write_bytes(b"zip")
+            (root / "Physical" / "Config1" / "PC").mkdir(parents=True)
+            (root / "Physical" / "Config1" / "PC" / "Cpu.pkg").write_text("<Cpu/>", encoding="utf-8")
+            proj = ProjectInfo(root=root, apj=root / "a.apj", family="AS6", configs=("Config1",), active_config="Config1")
+            target = TargetInfo("arsim", "127.0.0.1", "arsim")
+
+            with mock.patch.object(sim, "check_sim"), mock.patch.object(
+                sim, "_read_ruc_package_info", return_value={"is_simulation": True}
+            ), mock.patch.object(sim, "is_port_listening", return_value=True), mock.patch.object(
+                sim, "_load_record", return_value=None
+            ), mock.patch.object(
+                sim, "list_tcp_listeners", return_value=[("127.0.0.1", 5678)]
+            ), mock.patch.object(
+                sim, "query_process_image", return_value=None
+            ):
+                with self.assertRaises(PlcError) as ctx:
+                    sim.sim_start(proj, "Config1", target)
+                exc = ctx.exception
+                self.assertEqual(exc.code, "SIM_IP_OCCUPIED")
+                self.assertIn("Choose another 127.x IP", exc.hint or "")
+                self.assertIn("127.0.0.1:11169, PID 5678", exc.hint or "")
+
+    def test_sim_start_occupied_port_listener_query_failure_degrades_gracefully(self) -> None:
+        for case, patch_kwargs in (
+            ("raises", {"side_effect": OSError("access denied")}),
+            ("returns_none", {"return_value": None}),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                ruc = root / "Binaries" / "Config1" / "PC" / "RUCPackage" / "RUCPackage.zip"
+                ruc.parent.mkdir(parents=True)
+                ruc.write_bytes(b"zip")
+                (root / "Physical" / "Config1" / "PC").mkdir(parents=True)
+                (root / "Physical" / "Config1" / "PC" / "Cpu.pkg").write_text("<Cpu/>", encoding="utf-8")
+                proj = ProjectInfo(root=root, apj=root / "a.apj", family="AS6", configs=("Config1",), active_config="Config1")
+                target = TargetInfo("arsim", "127.0.0.2", "arsim")
+
+                with mock.patch.object(sim, "check_sim"), mock.patch.object(
+                    sim, "_read_ruc_package_info", return_value={"is_simulation": True}
+                ), mock.patch.object(sim, "is_port_listening", return_value=True), mock.patch.object(
+                    sim, "_load_record", return_value=None
+                ), mock.patch.object(sim, "list_tcp_listeners", **patch_kwargs):
+                    with self.assertRaises(PlcError) as ctx:
+                        sim.sim_start(proj, "Config1", target)
+                    exc = ctx.exception
+                    self.assertEqual(exc.code, "SIM_IP_OCCUPIED")
+                    self.assertEqual(exc.hint, "Choose another 127.x IP or stop the conflicting process manually")
+                    self.assertIsNone(exc.data)
+
+    @unittest.skipUnless(hasattr(ctypes, "windll"), "Windows only")
+    def test_list_tcp_listeners_finds_loopback_socket(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            port = srv.getsockname()[1]
+            listeners = sim.list_tcp_listeners(port)
+            self.assertIsNotNone(listeners)
+            assert listeners is not None
+            self.assertIn(("127.0.0.1", os.getpid()), listeners)
 
     def test_sim_start_loader_exited_reports_exit_code_and_diagnostics(self) -> None:
         with tempfile.TemporaryDirectory() as td:
