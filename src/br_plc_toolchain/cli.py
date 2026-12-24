@@ -116,7 +116,7 @@ def _online_watch(
     pvi_family: int,
     target: Any,
     args_dict: dict[str, Any],
-    emit: Callable[[dict[str, Any]], None],
+    emit: Callable[[list[dict[str, Any]]], None],
 ) -> dict[str, Any]:
     from br_plc_toolchain.toolchain import load_daemon_config
 
@@ -176,18 +176,22 @@ def _handle_var_read(args: argparse.Namespace) -> dict[str, Any] | None:
             raise PlcError("USAGE", "--interval must be >= 1 ms")
         as_json = bool(args.as_json)
 
-        def _emit(ev: dict[str, Any]) -> None:
-            if as_json:
-                if ev.get("event") == "error":
-                    row = {"t": ev.get("t", 0.0), "var": ev.get("var", ""), "error": {"code": ev.get("code"), "message": ev.get("message")}}
-                else:
-                    row = {"t": ev["t"], "var": ev["var"], "value": ev["value"]}
-                print(json.dumps(row, ensure_ascii=False), flush=True)
-            else:
-                if ev.get("event") == "error":
+        def _emit(events: list[dict[str, Any]]) -> None:
+            lines: list[str] = []
+            for ev in events:
+                is_err = ev.get("event") == "error"
+                if as_json:
+                    if is_err:
+                        row = {"t": ev.get("t", 0.0), "var": ev.get("var", ""), "error": {"code": ev.get("code"), "message": ev.get("message")}}
+                    else:
+                        row = {"t": ev["t"], "var": ev["var"], "value": ev["value"]}
+                    lines.append(json.dumps(row, ensure_ascii=False))
+                elif is_err:
                     print(f"error[{ev.get('code')}]: {ev.get('message')}", file=sys.stderr, flush=True)
                 else:
-                    print(f"  {ev['t']:6.3f}  {ev['var']} = {ev['value']}", flush=True)
+                    lines.append(f"  {ev['t']:6.3f}  {ev['var']} = {ev['value']}")
+            if lines:
+                print("\n".join(lines), flush=True)
 
         stats = _online_watch(
             fam,
@@ -374,13 +378,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--watch",
         action="store_true",
         default=False,
-        help="Stream changes over daemon PVI subscription (RF + EV=ed; use instead of polling loops)",
+        help="Stream changes via PLC event variables (AT=re, RF + EV=ed; use instead of polling loops)",
     )
     p_var_read.add_argument(
         "--interval",
         type=int,
         default=100,
-        help="Watch refresh period in milliseconds (default: 100, min: 1)",
+        help="PLC-side change check period in milliseconds (default: 100, min: 1; about 11 ms is the practical floor)",
     )
     p_var_read.add_argument(
         "--duration",

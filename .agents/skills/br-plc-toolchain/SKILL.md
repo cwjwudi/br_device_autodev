@@ -27,7 +27,7 @@ description: B&R Automation Studio (AS4/AS6) and PVI zero-dependency CLI toolcha
    ```
    反复拉起子进程会叠加进程启动开销（实测间隔约 0.67 ~ 0.77 s），应按三档场景选工具：
    - **单次读写**：`var read` / `var write --execute`；
-   - **连续监控 / 低速变化**：`var read --watch`（底层经 daemon 长连接使用 PVI `RF={interval}` + `EV=ed`，**变化触发、逐叶子推送、非同周期原子快照**）；
+   - **连续监控**：`var read --watch`（底层经 daemon 长连接使用 PLC 事件变量 `AT=re` + `RF={interval}` + `EV=ed`，实际最快约 11 ms 一次，**变化触发、逐叶子推送、非同周期原子快照**）；
    - **高速确定性轨迹 / 同周期对齐**：`cotrace` 或在 PLC 侧做周期锁存。
 4. **关键 JSON 与调用契约**：
    - `var read --json`：变量值位于 `data.values[var_name]`（不是 `data.value`），类型在 `data.types[var_name]`，失败项在 `data.errors[var_name]`。

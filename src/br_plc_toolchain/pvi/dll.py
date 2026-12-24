@@ -124,6 +124,8 @@ def load_pvi_dll(pvi_bin: str | Path, dll_path: str | Path) -> ctypes.WinDLL:
     dll.PviXUnlink.restype = INT
     dll.PviXRead.argtypes = [DWORD, DWORD, DWORD, LPVOID, LONG, LPVOID, LONG]
     dll.PviXRead.restype = INT
+    dll.PviXReadRequest.argtypes = [DWORD, DWORD, DWORD, LPVOID, DWORD, LPARAM]
+    dll.PviXReadRequest.restype = INT
     dll.PviXWrite.argtypes = [DWORD, DWORD, DWORD, LPVOID, LONG, LPVOID, LONG]
     dll.PviXWrite.restype = INT
     dll.PviXGetNextResponse.argtypes = [

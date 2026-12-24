@@ -29,7 +29,7 @@ src/br_plc_toolchain/
   pvi/
     dll.py             ctypes 绑定与 PVI 常量、错误码映射
     types.py           TYPE_EXTERN/TYPE_INTERN 解析、值编解码、结构体叶子展开
-    host.py            单线程 PVI 事件泵、对象生命周期、读写、重启、RF 订阅
+    host.py            单线程 PVI 事件泵、对象生命周期、批量读、写入、重启、事件变量订阅
   ext/
     __init__.py        pkgutil 自动加载扩展模块
     cotrace.py         CoTrace 录制与 CSV 解析扩展
@@ -68,7 +68,9 @@ plc-cli.cmd
 
 ## 4. 进程模型与状态目录
 
-- **PVI 线程独占模型**：每个 daemon 内部有且仅有一个 PVI 线程，负责 `PviXInitialize`、对象缓存（Line → Device → CPU → Task → Var）、同步读写和 `RF + EV=ed` 订阅分发。多个并发客户端连接（包括并发 `watch` 与 `write`）通过队列串行进入 PVI 线程，避免多线程竞争 PVI 句柄。
+- **PVI 线程独占模型**：每个 daemon 内部有且仅有一个 PVI 线程，负责 `PviXInitialize`、对象缓存（Line → Device → CPU → Task → Var）、批量异步读、同步写和事件变量订阅（`AT=re` + `RF` + `EV=ed`）分发。多个并发客户端连接（包括并发 `watch` 与 `write`）通过队列串行进入 PVI 线程，避免多线程竞争 PVI 句柄。
+- **批量异步读**：`var read`、变量类型查询与 watch 初始值统一走 `PviHost._read_batch()`：先发出全部 `PviXReadRequest`，再在同一事件泵里收取响应。读响应与数据事件的 `nType` 同为 11，只能靠 `lParam` 中的请求编号区分；单项失败或超时只影响该变量，迟到的响应直接丢弃。
+- **watch 事件订阅**：变化检测由 PLC 在空闲时间完成，`--interval` 即 `RF`，是 PLC 侧的检查周期。ARsim（AR B4.91）实测下限约 11 ms；PLC 空闲时间不足时会变慢，每个事件变量在 PLC 上约占 400 字节加变量名与数据长度。订阅失败会直接报错结束，不回退到轮询。样本按“已到达的一起发”合并成一条管道消息。
 - **自动恢复与清理**：
   - 代码指纹（基于 `__version__` 及 `src/br_plc_toolchain/**/*.py` 的路径、大小、mtime）变化时，客户端自动关闭旧 daemon 并拉起新实例。
   - 单个 PVI 调用超过 60 s 时，daemon 返回 `PVI_TIMEOUT` 并自我标记退出，下次请求自动拉起。

@@ -74,7 +74,7 @@ B&R Automation Studio（AS4 / AS6）与 PVI 的零依赖 Windows 自动化命令
 | `plc info` | 读取控制器型号、AR 版本、运行状态和任务列表 | 30 s |
 | `plc restart warm\|cold [--execute]` | 预演或执行温/冷重启，并等待恢复 | 120 s |
 | `var list [TASK] [--filter GLOB]` | 列出全局变量或指定任务的变量名 | 30 s |
-| `var read VAR... [--watch] [--interval MS] [--duration S] [--count N]` | 同步读变量（结构体自动展开叶子）或进入变更订阅 | 30 s（watch 不限） |
+| `var read VAR... [--watch] [--interval MS] [--duration S] [--count N]` | 批量读变量（结构体自动展开叶子）或进入 PLC 事件订阅 | 30 s（watch 不限） |
 | `var write VAR=VALUE... [--execute]` | 预检类型/可写性/策略；加 `--execute` 逐个写入并回读校验 | 30 s |
 | `logger read [--module NAME]... [--level info\|warning\|error] [--count N] [--redact-paths\|--no-redact-paths]` | 导出并合并 `$arlogsys`、`$arlogusr` 等日志（默认脱敏本机路径，拒绝含 `safe` 的模块） | 120 s |
 | `daemon status` | 列出运行中的 PVI daemon（家族、PID、目标、订阅数） | 10 s |

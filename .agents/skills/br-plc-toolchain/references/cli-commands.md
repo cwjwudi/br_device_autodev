@@ -97,11 +97,11 @@
 ```
 
 - 变量语法：全局变量 `name`，任务变量 `Task:name`，成员与下标直接拼接（如 `gScaleTest.Parameters.InMin`、`Main:arr[3]`）。
-- **JSON 返回结构**：同步读（默认超时 30 s）将值放在 `data.values[var_name]`（而非 `data.value`），类型放在 `data.types[var_name]`，错误放在 `data.errors[var_name]`。结构体自动展开为叶子成员（上限 256 个）；任一变量失败则 `ok: false`（退出码 1），同时在 `data.values` 中返回成功部分。
+- **JSON 返回结构**：单次读（默认超时 30 s，多变量批量异步读取，但不保证同一 PLC 周期；需要同周期数据请整体读一个数组）将值放在 `data.values[var_name]`（而非 `data.value`），类型放在 `data.types[var_name]`，错误放在 `data.errors[var_name]`。结构体自动展开为叶子成员（上限 256 个）；任一变量失败则 `ok: false`（退出码 1），同时在 `data.values` 中返回成功部分。
 - **禁止轮询反模式**：不要在脚本循环中反复启动单次 `plc-cli var read` 做采样（进程启动开销会把间隔拖到约 `0.67 ~ 0.77 s`），连续监控应改用 `var read --watch --interval MS --duration S --json`。
 - **`--watch` 边界与三档分工**：
   - 单次读写：`var read` / `var write --execute`。
-  - 连续监控 / 低速变化：`var read --watch`（默认 `--interval 100` ms，最小 1 ms；到达 `--duration`、达到 `--count`、Ctrl+C 或目标断开时结束）。底层经 daemon 长连接为每个叶子建立 `RF={interval}` + `EV=ed` 订阅，是**变化触发、逐叶子推送、非同周期原子快照**。
+  - 连续监控：`var read --watch`（默认 `--interval 100` ms，最小 1 ms；到达 `--duration`、达到 `--count`、Ctrl+C 或目标断开时结束）。底层经 daemon 长连接为每个叶子建立 PLC 事件变量订阅（`AT=re` + `RF={interval}` + `EV=ed`），由 PLC 按 `--interval` 检查变化（实际最快约 11 ms，会占用 PLC 空闲时间），是**变化触发、逐叶子推送、非同周期原子快照**。
   - 高速确定性轨迹 / 同周期对齐：`cotrace` 或在 PLC 侧做周期锁存。
 - `--watch --json` 先逐行输出样本 JSON（`{"t": ..., "var": ..., "value": ...}`），最后一行输出 `ok: true` 的汇总信封。
 

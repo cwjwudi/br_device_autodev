@@ -28,6 +28,12 @@ from br_plc_toolchain.pvi.types import (
 )
 from br_plc_toolchain.toolchain import discover_toolchain
 
+# A read batch fails only after this long without any response arriving.
+BATCH_IDLE_TIMEOUT_S = 10.0
+
+# Upper bound of samples handed to one watch emit() call.
+MAX_EMIT_BATCH = 1000
+
 _KV_RE = re.compile(r'(\w+)=("[^"]*"|\S*)')
 
 
@@ -91,6 +97,9 @@ class PviHost:
         self._cpu_by_link: dict[int, _CpuSession] = {}
         self._subs: dict[int, _SubBinding] = {}
         self._cpu_sub_queues: dict[int, set[queue.Queue[dict[str, Any]]]] = {}
+        # Outstanding PviXReadRequest tokens (the response's lParam) -> result dict of their batch
+        self._pending_reads: dict[int, dict[int, tuple[int, bytes]]] = {}
+        self._read_token = 0
 
         self._cmd_q: queue.Queue[tuple[Callable[[], Any], concurrent.futures.Future[Any]] | None] = queue.Queue()
         self._k32 = ctypes.windll.kernel32
@@ -208,6 +217,9 @@ class PviHost:
             for qset in self._cpu_sub_queues.values():
                 for q in list(qset):
                     q.put({"event": "error", "code": "PVI_UNREACHABLE", "message": "PVI Manager disconnected"})
+        for token, results in self._pending_reads.items():
+            results[token] = (12040, b"")
+        self._pending_reads.clear()
         self._subs.clear()
         self._cpu_sub_queues.clear()
         self._cpus.clear()
@@ -233,6 +245,15 @@ class PviHost:
             self._dll.PviXGetResponseInfo(
                 self._h_pvi, w, None, ctypes.byref(dlen), ctypes.byref(info), ctypes.sizeof(info)
             )
+            if lp.value:
+                # Read response. Its nType equals POBJ_EVENT_DATA, so only the token tells it from an event.
+                buf = ctypes.create_string_buffer(max(dlen.value, 1))
+                rc = self._dll.PviXReadResponse(self._h_pvi, w, buf, dlen.value)
+                results = self._pending_reads.pop(lp.value, None)
+                if results is not None:  # None: late response of a timed-out batch
+                    results[lp.value] = (info.ErrCode or rc, buf.raw[: dlen.value])
+                continue
+
             raw_data: bytes | None = None
             if info.nType == pvidll.POBJ_EVENT_DATA and info.LinkID in self._subs and dlen.value > 0:
                 buf = ctypes.create_string_buffer(dlen.value)
@@ -265,6 +286,10 @@ class PviHost:
                     cpu.connected = False
                     for q in list(self._cpu_sub_queues.get(lid, ())):
                         q.put({"event": "error", "code": "PVI_UNREACHABLE", "message": pvidll.pvi_error(info.ErrCode).message})
+            sub = self._subs.get(lid)
+            if sub is not None and info.ErrCode != 0:
+                err = pvidll.pvi_error(info.ErrCode, f"Subscribe {sub.var_name}")
+                sub.out_q.put({"event": "error", "var": sub.var_name, "code": err.code, "message": err.message})
             return
         if nt == pvidll.POBJ_EVENT_DATA and raw_data is not None:
             sub = self._subs.get(lid)
@@ -273,7 +298,7 @@ class PviHost:
                 sub.out_q.put(
                     {
                         "event": "sample",
-                        "t": round(time.monotonic() - sub.t0, 3),
+                        "t": round(time.perf_counter() - sub.t0, 3),
                         "var": sub.var_name,
                         "value": val,
                     }
@@ -345,6 +370,58 @@ class PviHost:
             raise pvidll.pvi_error(rc, "PviXRead(DATA)")
         return buf.raw
 
+    def _read_batch(self, requests: list[tuple[int, int]]) -> list[bytes | PlcError]:
+        """Read many (link_id, access) pairs: send every request first, then collect the responses.
+
+        Failures are returned per item so one bad variable does not affect the others.
+        """
+        assert self._dll is not None
+        results: dict[int, tuple[int, bytes]] = {}
+        tokens: list[int] = []
+        for lid, access in requests:
+            self._read_token += 1
+            token = self._read_token
+            tokens.append(token)
+            self._pending_reads[token] = results
+            rc = self._dll.PviXReadRequest(
+                self._h_pvi, lid, access, pvidll.PVI_HMSG_NIL, pvidll.SET_PVIFUNCTION, token
+            )
+            if rc != 0:
+                self._pending_reads.pop(token, None)
+                results[token] = (rc, b"")
+
+        received = len(results)
+        deadline = time.monotonic() + BATCH_IDLE_TIMEOUT_S
+        while len(results) < len(tokens):
+            handled = self._drain_events()
+            if len(results) > received:
+                received = len(results)
+                deadline = time.monotonic() + BATCH_IDLE_TIMEOUT_S
+            elif time.monotonic() >= deadline:
+                break
+            if handled == 0:
+                self._k32.WaitForSingleObject(self._event, 50)
+
+        out: list[bytes | PlcError] = []
+        for token in tokens:
+            res = results.get(token)
+            if res is None:
+                self._pending_reads.pop(token, None)
+                out.append(PlcError("PVI_TIMEOUT", f"No PVI read response within {BATCH_IDLE_TIMEOUT_S:g}s"))
+            elif res[0] != 0:
+                out.append(pvidll.pvi_error(res[0], "PviXReadRequest"))
+            else:
+                out.append(res[1])
+        return out
+
+    def _read_values(self, entries: list[_VarEntry]) -> list[Any]:
+        """Batch-read and decode variables; failed items are returned as PlcError."""
+        raws = self._read_batch([(e.link_id, pvidll.POBJ_ACC_DATA) for e in entries])
+        return [
+            raw if isinstance(raw, PlcError) else decode_value(e.type_info, raw.ljust(e.type_info.data_size, b"\0"))
+            for e, raw in zip(entries, raws)
+        ]
+
     def _write_bytes(self, lid: int, data: bytes) -> None:
         assert self._dll is not None
         rc = self._dll.PviXWrite(self._h_pvi, lid, pvidll.POBJ_ACC_DATA, data, len(data), None, 0)
@@ -404,22 +481,46 @@ class PviHost:
         cpu.tasks[task_name] = (tname, tlid)
         return tname, tlid
 
+    def _get_vars(self, cpu: _CpuSession, names: list[str]) -> dict[str, _VarEntry | PlcError]:
+        """Resolve variables, batch-reading the types of those not cached yet; failures map to PlcError."""
+        out: dict[str, _VarEntry | PlcError] = {}
+        created: list[tuple[str, int]] = []
+        for full_name in dict.fromkeys(names):
+            if full_name in cpu.vars:
+                out[full_name] = cpu.vars[full_name]
+                continue
+            try:
+                task_name, var_path = _split_var_name(full_name)
+                parent_name = self._get_task(cpu, task_name)[0] if task_name else cpu.name
+                vname = f"{parent_name}/v{self._next_seq()}"
+                created.append((full_name, self._create_obj(vname, pvidll.POBJ_PVAR, f'CD="{var_path}" RF=0', "EV=e")))
+            except PlcError as exc:
+                out[full_name] = exc
+
+        accesses = (pvidll.POBJ_ACC_TYPE_EXTERN, pvidll.POBJ_ACC_TYPE_INTERN)
+        raws = self._read_batch([(lid, acc) for _, lid in created for acc in accesses])
+        for i, (full_name, lid) in enumerate(created):
+            texts: list[str] = []
+            for raw in raws[2 * i : 2 * i + 2]:
+                if isinstance(raw, PlcError):
+                    out[full_name] = raw
+                    break
+                texts.append(raw.split(b"\0", 1)[0].decode("mbcs", errors="replace"))
+            else:
+                try:
+                    entry = _VarEntry(link_id=lid, type_info=parse_type_string(*texts))
+                except ValueError as exc:
+                    out[full_name] = PlcError("PVI_ERROR", f"Cannot parse type of '{full_name}': {exc}")
+                else:
+                    cpu.vars[full_name] = out[full_name] = entry
+                    continue
+            self._unlink(lid)
+        return out
+
     def _get_var(self, cpu: _CpuSession, full_name: str) -> _VarEntry:
-        if full_name in cpu.vars:
-            return cpu.vars[full_name]
-        task_name, var_path = _split_var_name(full_name)
-        parent_name = self._get_task(cpu, task_name)[0] if task_name else cpu.name
-        vname = f"{parent_name}/v{self._next_seq()}"
-        vlid = self._create_obj(vname, pvidll.POBJ_PVAR, f'CD="{var_path}" RF=0', "EV=e")
-        try:
-            ext = self._read_str_growing(vlid, pvidll.POBJ_ACC_TYPE_EXTERN, initial=65536, max_size=4 * 1024 * 1024)
-            intern = self._read_str_growing(vlid, pvidll.POBJ_ACC_TYPE_INTERN, initial=65536, max_size=4 * 1024 * 1024)
-            tinfo = parse_type_string(ext, intern)
-        except Exception:
-            self._unlink(vlid)
-            raise
-        entry = _VarEntry(link_id=vlid, type_info=tinfo)
-        cpu.vars[full_name] = entry
+        entry = self._get_vars(cpu, [full_name])[full_name]
+        if isinstance(entry, PlcError):
+            raise entry
         return entry
 
     # --- Operations (called via self.call) ---
@@ -469,25 +570,33 @@ class PviHost:
         types: dict[str, str] = {}
         errors: dict[str, dict[str, str]] = {}
 
-        for name in var_names:
+        def _fail(name: str, exc: PlcError) -> None:
+            errors[name] = {"code": exc.code, "message": exc.message}
+
+        roots = self._get_vars(cpu, var_names)
+        leaves: list[str] = []
+        for name, entry in roots.items():
+            if isinstance(entry, PlcError):
+                _fail(name, entry)
+                continue
             try:
-                entry = self._get_var(cpu, name)
-                if entry.type_info.vt == "struct" and entry.type_info.members:
-                    leaves = expand_leaves(name, entry.type_info)
-                    for leaf in leaves:
-                        try:
-                            le = self._get_var(cpu, leaf)
-                            raw = self._read_bytes(le.link_id, le.type_info.data_size)
-                            values[leaf] = decode_value(le.type_info, raw)
-                            types[leaf] = le.type_info.vt
-                        except PlcError as lexc:
-                            errors[leaf] = {"code": lexc.code, "message": lexc.message}
-                else:
-                    raw = self._read_bytes(entry.link_id, entry.type_info.data_size)
-                    values[name] = decode_value(entry.type_info, raw)
-                    types[name] = entry.type_info.vt
+                leaves.extend(expand_leaves(name, entry.type_info))
             except PlcError as exc:
-                errors[name] = {"code": exc.code, "message": exc.message}
+                _fail(name, exc)
+
+        ready: list[tuple[str, _VarEntry]] = []
+        for leaf, entry in self._get_vars(cpu, leaves).items():
+            if isinstance(entry, PlcError):
+                _fail(leaf, entry)
+            else:
+                ready.append((leaf, entry))
+
+        for (leaf, entry), val in zip(ready, self._read_values([e for _, e in ready])):
+            if isinstance(val, PlcError):
+                _fail(leaf, val)
+            else:
+                values[leaf] = val
+                types[leaf] = entry.type_info.vt
 
         return {"values": values, "types": types, "errors": errors}
 
@@ -604,7 +713,7 @@ class PviHost:
         self,
         target: dict[str, Any],
         args: dict[str, Any],
-        emit: Callable[[dict[str, Any]], None],
+        emit: Callable[[list[dict[str, Any]]], None],
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         ip = str(target["ip"])
@@ -615,32 +724,37 @@ class PviHost:
         max_count = args.get("count")
 
         out_q: queue.Queue[dict[str, Any]] = queue.Queue()
-        t0 = time.monotonic()
+        t0 = time.perf_counter()  # monotonic() only has ~15.6 ms resolution, coarser than the event rate
 
         def _setup() -> tuple[int, list[int], list[tuple[str, Any]]]:
             cpu = self._get_cpu(ip, port)
             leaves: list[str] = []
-            for vn in var_names:
-                entry = self._get_var(cpu, vn)
-                if entry.type_info.vt == "struct" and entry.type_info.members:
-                    leaves.extend(expand_leaves(vn, entry.type_info, max_leaves=256))
-                else:
-                    leaves.append(vn)
+            for vn, entry in self._get_vars(cpu, var_names).items():
+                if isinstance(entry, PlcError):
+                    raise entry
+                leaves.extend(expand_leaves(vn, entry.type_info, max_leaves=256))
+            leaves = list(dict.fromkeys(leaves))
             if len(leaves) > 256:
                 raise PlcError("USAGE", f"Watch leaf count {len(leaves)} exceeds limit of 256")
 
-            initial_samples: list[tuple[str, Any]] = []
+            entries: list[_VarEntry] = []
+            for entry in self._get_vars(cpu, leaves).values():
+                if isinstance(entry, PlcError):
+                    raise entry
+                entries.append(entry)
+            initial_samples = list(zip(leaves, self._read_values(entries)))
+            for _, val in initial_samples:
+                if isinstance(val, PlcError):
+                    raise val
+
             sub_lids: list[int] = []
             try:
-                for leaf in leaves:
-                    le = self._get_var(cpu, leaf)
-                    raw = self._read_bytes(le.link_id, le.type_info.data_size)
-                    initial_samples.append((leaf, decode_value(le.type_info, raw)))
-
+                for leaf, le in zip(leaves, entries):
                     task_name, var_path = _split_var_name(leaf)
                     parent_name = self._get_task(cpu, task_name)[0] if task_name else cpu.name
                     sname = f"{parent_name}/w{self._next_seq()}"
-                    slid = self._create_obj(sname, pvidll.POBJ_PVAR, f'CD="{var_path}" RF={interval}', "EV=ed")
+                    # AT=e: the PLC checks for changes every RF ms and pushes them (polled variables bottom out at ~62 ms)
+                    slid = self._create_obj(sname, pvidll.POBJ_PVAR, f'CD="{var_path}" RF={interval} AT=re', "EV=ed")
                     sub_lids.append(slid)
                     self._subs[slid] = _SubBinding(var_name=leaf, type_info=le.type_info, out_q=out_q, t0=t0)
                 self._cpu_sub_queues.setdefault(cpu.link_id, set()).add(out_q)
@@ -654,15 +768,16 @@ class PviHost:
         cpu_lid, sub_lids, initial_samples = self.call(_setup, timeout=30.0)
         samples = 0
         per_var: dict[str, int] = {}
-        disconnect_err: str | None = None
+        stream_err: PlcError | None = None
 
         try:
-            for leaf, val in initial_samples:
-                emit({"event": "sample", "t": round(time.monotonic() - t0, 3), "var": leaf, "value": val})
-                samples += 1
-                per_var[leaf] = per_var.get(leaf, 0) + 1
-                if max_count is not None and samples >= max_count:
-                    break
+            t_init = round(time.perf_counter() - t0, 3)
+            first = [{"event": "sample", "t": t_init, "var": leaf, "value": val} for leaf, val in initial_samples]
+            if max_count is not None:
+                first = first[:max_count]
+            emit(first)
+            samples = len(first)
+            per_var = {ev["var"]: 1 for ev in first}
 
             deadline = (t0 + float(duration)) if duration is not None else None
             while True:
@@ -672,22 +787,30 @@ class PviHost:
                     break
                 wait_s = 0.2
                 if deadline is not None:
-                    rem = deadline - time.monotonic()
+                    rem = deadline - time.perf_counter()
                     if rem <= 0:
                         break
                     wait_s = min(wait_s, rem)
                 try:
-                    ev = out_q.get(timeout=wait_s)
+                    batch = [out_q.get(timeout=wait_s)]
                 except queue.Empty:
                     continue
-                if ev.get("event") == "error":
-                    emit(ev)
-                    disconnect_err = str(ev.get("message") or "Target disconnected")
+                # Hand over everything already queued at once; one message per sample cannot keep up at high rates.
+                limit = MAX_EMIT_BATCH if max_count is None else min(MAX_EMIT_BATCH, max_count - samples)
+                while batch[-1]["event"] != "error" and len(batch) < limit:
+                    try:
+                        batch.append(out_q.get_nowait())
+                    except queue.Empty:
+                        break
+                emit(batch)
+                for ev in batch:
+                    if ev["event"] == "error":
+                        stream_err = PlcError(str(ev["code"]), str(ev["message"]))
+                        break
+                    samples += 1
+                    per_var[ev["var"]] = per_var.get(ev["var"], 0) + 1
+                if stream_err is not None:
                     break
-                emit(ev)
-                samples += 1
-                vn = str(ev["var"])
-                per_var[vn] = per_var.get(vn, 0) + 1
         finally:
             def _teardown() -> None:
                 for slid in sub_lids:
@@ -701,6 +824,6 @@ class PviHost:
             except Exception:
                 pass
 
-        if disconnect_err is not None:
-            raise PlcError("PVI_UNREACHABLE", disconnect_err)
-        return {"samples": samples, "duration_s": round(time.monotonic() - t0, 3), "per_var_counts": per_var}
+        if stream_err is not None:
+            raise stream_err
+        return {"samples": samples, "duration_s": round(time.perf_counter() - t0, 3), "per_var_counts": per_var}

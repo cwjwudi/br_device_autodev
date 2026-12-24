@@ -56,14 +56,14 @@ class _FakeHost:
         self,
         target: dict[str, Any],
         args: dict[str, Any],
-        emit: Callable[[dict[str, Any]], None],
+        emit: Callable[[list[dict[str, Any]]], None],
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         for i in range(50):
             if cancel_event and cancel_event.is_set():
                 self.watch_cancelled.set()
                 break
-            emit({"event": "sample", "t": round(i * 0.05, 3), "var": "x", "value": i})
+            emit([{"event": "sample", "t": round(i * 0.05, 3), "var": "x", "value": i}])
             time.sleep(0.05)
         return {"samples": 50, "duration_s": 0.1, "per_var_counts": {"x": 50}}
 
@@ -186,7 +186,7 @@ class TestDaemon(unittest.TestCase):
                 conn = Client(st["address"], family="AF_PIPE", authkey=bytes.fromhex(st["authkey"]))
                 conn.send_bytes(json.dumps({"op": "watch", "target": {"ip": "127.0.0.2"}, "args": {}}).encode())
                 first = json.loads(conn.recv_bytes().decode())
-                self.assertEqual(first["event"], "sample")
+                self.assertEqual(first["events"][0]["event"], "sample")
                 conn.close()
                 self.assertTrue(host.watch_cancelled.wait(timeout=3.0))
             finally:

@@ -271,8 +271,8 @@ class DaemonServer:
             elif op == "watch":
                 cancel = threading.Event()
 
-                def _emit(ev: dict[str, Any]) -> None:
-                    if not self._send(conn, ev):
+                def _emit(events: list[dict[str, Any]]) -> None:
+                    if not self._send(conn, {"events": events}):
                         cancel.set()
 
                 stats = self._host.watch(target, args, _emit, cancel_event=cancel)
@@ -457,7 +457,7 @@ def stream_watch(
     family: int,
     target: dict[str, Any],
     args: dict[str, Any],
-    emit: Callable[[dict[str, Any]], None],
+    emit: Callable[[list[dict[str, Any]]], None],
 ) -> dict[str, Any]:
     state = ensure_daemon(family)
     conn = Client(str(state["address"]), family="AF_PIPE", authkey=bytes.fromhex(str(state["authkey"])))
@@ -465,8 +465,8 @@ def stream_watch(
         conn.send_bytes(json.dumps({"op": "watch", "target": target, "args": args}, ensure_ascii=False).encode("utf-8"))
         while True:
             msg = json.loads(conn.recv_bytes().decode("utf-8"))
-            if "event" in msg:
-                emit(msg)
+            if "events" in msg:
+                emit(msg["events"])
                 continue
             if msg.get("ok"):
                 return msg.get("data") or {}
