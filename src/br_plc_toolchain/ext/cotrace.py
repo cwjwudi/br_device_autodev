@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import csv
-import ftplib
 import json
 import os
 import shutil
-import statistics
 import time
 from pathlib import Path
 from typing import Any
@@ -93,6 +90,10 @@ def _to_number(val: str) -> int | float | str:
 
 
 def parse_cotrace_csv(csv_path: Path, *, jsonl_out: Path | None = None) -> dict[str, Any]:
+    # Imported lazily: extensions load on every plc-cli start.
+    import csv
+    import statistics
+
     if not csv_path.is_file():
         raise PlcError("USAGE", f"CoTrace CSV file not found: {csv_path}")
 
@@ -216,6 +217,8 @@ def _fetch_csv(args: argparse.Namespace, remote_name: str) -> Path | None:
         shutil.copy2(src, dest)
         return dest
     if args.ftp:
+        import ftplib
+
         with ftplib.FTP(args.ftp, timeout=30.0) as ftp:
             ftp.login(args.ftp_user or "anonymous", args.ftp_password or "")
             if args.ftp_dir:

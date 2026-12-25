@@ -20,6 +20,14 @@ if exist "%PYTHON_CFG%" (
 )
 
 rem 2. Global Python on PATH (skip WindowsApps Store stub; require 64-bit >= 3.11)
+rem    Fast path: first python.exe on PATH via cmd built-in; `where` alone costs ~100 ms.
+for %%P in (python.exe) do (
+  call :check_python "%%~$PATH:P"
+  if not errorlevel 1 (
+    set "PYTHON_EXE=%%~$PATH:P"
+    goto :run
+  )
+)
 for /f "delims=" %%P in ('where python 2^>nul') do (
   call :check_python "%%~fP"
   if not errorlevel 1 (
@@ -68,7 +76,11 @@ echo hint: Update "%PYTHON_CFG%" with a valid 64-bit Python 3.11+ executable or 
 endlocal & exit /b 2
 
 :run
-"%PYTHON_EXE%" -m br_plc_toolchain %*
+rem Pass arguments via the environment: cmd.exe starting python with a long command line
+rem (roughly > 300 chars) costs an extra ~0.5 s. No quotes around the assignment, so %* is
+rem parsed exactly as it would be on a command line. __main__.py splits and removes it.
+set BR_PLC_ARGV=%*
+"%PYTHON_EXE%" -m br_plc_toolchain
 set "RC=%ERRORLEVEL%"
 endlocal & exit /b %RC%
 

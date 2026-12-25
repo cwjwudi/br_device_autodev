@@ -66,6 +66,15 @@ plc-cli.cmd
         └─ 结果经命名管道返回 CLI → 渲染输出（watch 流式推送样本后返回结束信封）
 ```
 
+### 启动开销约束
+
+单次在线命令的耗时主要是进程启动，不是 PVI 读取，改动启动路径时需保持以下约定：
+
+- **参数经环境变量传递**：`plc-cli.cmd` 用 `BR_PLC_ARGV` 把原始参数交给 `__main__.py`，不放在 Python 命令行上。实测 `cmd.exe` 以约 300 字符以上的命令行启动 Python 时，每次多花约 0.5 s（原因未证实）。`__main__.py` 按 C 运行库规则拆分，并立即从环境中删除该变量；直接运行 `python -m br_plc_toolchain` 仍使用 `sys.argv`。
+- **优先用 `cmd` 内置功能查找 Python**：`where` 每次约 100 ms，只作为后备。
+- **扩展模块按需导入**：`ext/` 下的模块每次启动都会加载，较重的标准库（如 `ftplib`、`statistics`）应在使用处导入。
+- **`.cmd` 文件必须为 CRLF**（由 `.gitattributes` 固定）：LF 换行时 `cmd.exe` 可能找不到标签。`cmd.exe` 按字节位置边读边执行，因此不要在有 `plc-cli` 命令运行时修改 `plc-cli.cmd`。
+
 ## 4. 进程模型与状态目录
 
 - **PVI 线程独占模型**：每个 daemon 内部有且仅有一个 PVI 线程，负责 `PviXInitialize`、对象缓存（Line → Device → CPU → Task → Var）、批量异步读、同步写和事件变量订阅（`AT=re` + `RF` + `EV=ed`）分发。多个并发客户端连接（包括并发 `watch` 与 `write`）通过队列串行进入 PVI 线程，避免多线程竞争 PVI 句柄。
